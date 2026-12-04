@@ -37,6 +37,9 @@ class DependencyRulesTest {
     fun theSafetyLogicKnowsNothingOfAdbStorageOrAndroid() = assertNoImports("safety", outerLayers)
 
     @Test
+    fun theSpeedTestKnowsNothingOfAdbStorageOrAndroid() = assertNoImports("speedtest", outerLayers)
+
+    @Test
     fun theSessionKnowsNothingOfAdbOrAndroid() =
         assertNoImports("session", listOf("com.prototype.tuneupfortv.adb.", "com.prototype.tuneupfortv.store.", "com.prototype.tuneupfortv.ui.", "android.", "androidx.", "dadb."))
 
