@@ -51,6 +51,15 @@ widgets y sin ajustes interminables: solo velocidad y sencillez.
 Funciona aunque Tuneup no haya podido conectarse al ADB del TV. Al correrla se conecta con `speed.cloudflare.com` y
 mueve datos de verdad, así que tenelo en cuenta si tu conexión tiene límite.
 
+Además de Cloudflare, que es el predeterminado, la prueba puede correr contra [M-Lab](https://www.measurementlab.net)
+(Measurement Lab): elegilo con **Servicio**, o aceptá la oferta cuando Cloudflare falla. M-Lab publica como datos
+abiertos los resultados de cada prueba, incluida tu dirección IP, así que Tuneup pregunta primero y no contacta nada de
+M-Lab hasta que aceptás; la respuesta se puede cambiar en la misma pantalla. Una vez que aceptás, la prueba le pide a
+`locate.measurementlab.net` un servidor cercano e intercambia datos de prueba con él, y envía el nombre de la app y,
+como toda conexión, tu dirección IP. Sobre tus derechos sobre esos datos, mirá la
+[política de privacidad de M-Lab](https://www.measurementlab.net/privacy/) y el contacto que indica; para preguntas
+sobre la app, abrí un [issue en GitHub](https://github.com/icarloscornejo/TuneupForTV/issues).
+
 Todo cambio pregunta primero, dice qué va a hacer y queda escrito en un diario, así que un cambio a medias se encuentra
 y se muestra en el siguiente arranque.
 

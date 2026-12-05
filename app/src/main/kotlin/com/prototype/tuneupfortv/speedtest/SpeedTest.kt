@@ -10,8 +10,8 @@ sealed interface SpeedTestProgress {
     /** Sent on entering a phase, before any measurement of it. */
     data class Started(val phase: SpeedTestPhase) : SpeedTestProgress
 
-    /** [jitterMillis] is null while there is a single sample. */
-    data class Latency(val pingMillis: Double, val jitterMillis: Double?) : SpeedTestProgress
+    /** A null value is not known (yet): jitter needs two samples, and a server may report only one of the two. */
+    data class Latency(val pingMillis: Double?, val jitterMillis: Double?) : SpeedTestProgress
 
     data class Download(val mbps: Double) : SpeedTestProgress
 
@@ -57,8 +57,8 @@ data class SpeedTestConfig(
 }
 
 data class SpeedTestResult(
-    val pingMillis: Double,
-    val jitterMillis: Double,
+    val pingMillis: Double?,
+    val jitterMillis: Double?,
     val downloadMbps: Double,
     val uploadMbps: Double,
 )

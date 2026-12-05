@@ -14,11 +14,21 @@ import com.prototype.tuneupfortv.speedtest.SpeedTestException
 import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
 import com.prototype.tuneupfortv.speedtest.SpeedTestProgress
 import com.prototype.tuneupfortv.speedtest.SpeedTestResult
+import com.prototype.tuneupfortv.store.AppSettings
+import com.prototype.tuneupfortv.store.SettingsStorage
+import com.prototype.tuneupfortv.ui.AppLanguage
+import com.prototype.tuneupfortv.ui.ConsentPrompt
 import com.prototype.tuneupfortv.ui.Screen
 import com.prototype.tuneupfortv.ui.SpeedTestUi
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -65,9 +75,45 @@ class SpeedTestViewModelTest {
     @After
     fun resetMain() = Dispatchers.resetMain()
 
-    private fun viewModel(gatewayGate: CompletableDeferred<Unit> = CompletableDeferred(Unit)): AppViewModel =
+    /** Saves wait for [release], so the test decides what happens while one is in flight. */
+    private class HeldSettings(var settings: AppSettings) : SettingsStorage {
+        val release = CountDownLatch(1)
+
+        override fun load(): AppSettings = settings
+
+        override fun save(settings: AppSettings) {
+            check(release.await(10, TimeUnit.SECONDS)) { "the save was never released" }
+            this.settings = settings
+        }
+    }
+
+    private val saveThread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+
+    @After
+    fun closeSaveThread() = saveThread.close()
+
+    private val accepted = AppSettings(noticeAccepted = true, mlabConsent = true)
+
+    private fun heldViewModel(settings: HeldSettings): AppViewModel =
+        viewModel(settings = settings, ioDispatcher = saveThread).apply { open(Screen.SPEED_TEST) }
+
+    /** Releases the held saves and waits until they and what follows them are done. */
+    private fun finishSaves(settings: HeldSettings) {
+        settings.release.countDown()
+        // Two rounds: a queued save reaches the thread only after the one before it finished.
+        repeat(2) {
+            runBlocking { withContext(saveThread) {} }
+            Thread.sleep(50)
+        }
+    }
+
+    private fun viewModel(
+        gatewayGate: CompletableDeferred<Unit> = CompletableDeferred(Unit),
+        settings: SettingsStorage = MemorySettings(),
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    ): AppViewModel =
         AppViewModel(
-            settingsStorage = MemorySettings(),
+            settingsStorage = settings,
             session = DeviceSession(
                 openGateway = {
                     gatewayGate.await()
@@ -80,7 +126,7 @@ class SpeedTestViewModelTest {
                 computeDispatcher = Dispatchers.Unconfined,
                 closeInBackground = { it.run() },
             ),
-            ioDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = ioDispatcher,
             speedTestBackends = listOf(cloudflare, mlab),
         )
 
@@ -239,8 +285,24 @@ class SpeedTestViewModelTest {
     }
 
     @Test
-    fun aFailureOffersTheNextBackendAndRunsItOnlyWhenAccepted() {
+    fun acceptingTheOfferWithoutConsentAsksFirstAndRunsNothing() {
         val viewModel = running()
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertEquals(MLAB, viewModel.speedTest.offer)
+
+        viewModel.startSpeedTest(MLAB)
+
+        assertTrue(mlab.runs.isEmpty())
+        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        assertEquals(MLAB, viewModel.speedTest.backend)
+        assertIdle(viewModel.speedTest)
+    }
+
+    @Test
+    fun aFailureOffersTheNextBackendAndRunsItOnlyWhenAccepted() {
+        val viewModel = viewModel(settings = MemorySettings(accepted))
+        viewModel.open(Screen.SPEED_TEST)
+        viewModel.startSpeedTest(CLOUDFLARE)
 
         cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
 
@@ -260,7 +322,7 @@ class SpeedTestViewModelTest {
 
     @Test
     fun theLastBackendFailingHasNoOfferAndANewVisitStartsFromTheFirst() {
-        val viewModel = viewModel()
+        val viewModel = viewModel(settings = MemorySettings(accepted))
         viewModel.open(Screen.SPEED_TEST)
         viewModel.startSpeedTest(MLAB)
 
@@ -272,6 +334,201 @@ class SpeedTestViewModelTest {
         viewModel.open(Screen.SPEED_TEST)
         assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
         assertIdle(viewModel.speedTest)
+    }
+
+    // M-Lab consent
+
+    private fun prompted(settings: SettingsStorage = MemorySettings()): AppViewModel =
+        viewModel(settings = settings).apply {
+            open(Screen.SPEED_TEST)
+            startSpeedTest(MLAB)
+        }
+
+    @Test
+    fun decliningRunsNothingAndGoesBackToTheFirstBackend() {
+        val settings = MemorySettings()
+        val viewModel = prompted(settings)
+
+        viewModel.answerMlabConsent(false)
+
+        assertTrue(mlab.runs.isEmpty() && cloudflare.runs.isEmpty())
+        assertNull(viewModel.speedTest.consent)
+        assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
+        assertEquals(false, settings.settings.mlabConsent)
+        assertEquals(false, viewModel.uiState.value.settings.mlabConsent)
+        assertIdle(viewModel.speedTest)
+    }
+
+    @Test
+    fun aStoredNoIsAskedAgainOnAnExplicitStart() {
+        val viewModel = prompted(MemorySettings(AppSettings(noticeAccepted = true, mlabConsent = false)))
+
+        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        assertTrue(mlab.runs.isEmpty())
+    }
+
+    @Test
+    fun acceptingAPromptFromAStartRunsOnce() {
+        val settings = MemorySettings()
+        val viewModel = prompted(settings)
+
+        viewModel.answerMlabConsent(true)
+        viewModel.answerMlabConsent(true)
+
+        assertEquals(1, mlab.runs.size)
+        assertEquals(MLAB, viewModel.speedTest.backend)
+        assertTrue(viewModel.speedTest.running)
+        assertNull(viewModel.speedTest.consent)
+        assertEquals(true, settings.settings.mlabConsent)
+    }
+
+    @Test
+    fun acceptingWhenOnlyAskedForTheAnswerRunsNothing() {
+        val settings = MemorySettings()
+        val viewModel = viewModel(settings = settings)
+        viewModel.open(Screen.SPEED_TEST)
+
+        viewModel.askMlabConsent()
+        assertEquals(ConsentPrompt.FOR_ANSWER_ONLY, viewModel.speedTest.consent)
+        viewModel.answerMlabConsent(true)
+
+        assertNull(viewModel.speedTest.consent)
+        assertTrue(mlab.runs.isEmpty())
+        assertEquals(true, settings.settings.mlabConsent)
+    }
+
+    @Test
+    fun aFailedSaveKeepsThePromptAndRunsNothing() {
+        val settings = MemorySettings().apply { failOnSave = true }
+        val viewModel = prompted(settings)
+
+        viewModel.answerMlabConsent(true)
+
+        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        assertTrue(viewModel.speedTest.consentSaveFailed)
+        assertTrue(mlab.runs.isEmpty())
+        viewModel.startSpeedTest(MLAB)
+        assertTrue("an unsaved answer is no consent", mlab.runs.isEmpty())
+    }
+
+    @Test
+    fun aNoThatCannotBeStoredStillBlocksTheOlderYes() {
+        val settings = MemorySettings(accepted)
+        val viewModel = viewModel(settings = settings)
+        viewModel.open(Screen.SPEED_TEST)
+        viewModel.askMlabConsent()
+        settings.failOnSave = true
+
+        viewModel.answerMlabConsent(false)
+        viewModel.onBack()
+        viewModel.startSpeedTest(MLAB)
+
+        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        assertTrue(mlab.runs.isEmpty())
+    }
+
+    @Test
+    fun backClosesThePromptAndStaysOnTheScreen() {
+        val viewModel = prompted()
+        val runId: Int = viewModel.speedTest.runId
+
+        viewModel.onBack()
+
+        assertNull(viewModel.speedTest.consent)
+        assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
+        assertEquals(runId + 1, viewModel.speedTest.runId)
+    }
+
+    @Test
+    fun backWhileTheAnswerIsBeingSavedNeverRuns() {
+        val settings = HeldSettings(AppSettings(noticeAccepted = true))
+        val viewModel = heldViewModel(settings)
+        viewModel.startSpeedTest(MLAB)
+        viewModel.answerMlabConsent(true)
+
+        viewModel.onBack()
+        finishSaves(settings)
+
+        assertEquals(true, settings.settings.mlabConsent)
+        assertTrue(mlab.runs.isEmpty())
+        assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
+        assertIdle(viewModel.speedTest)
+    }
+
+    @Test
+    fun mlabCannotStartWhileADeclineIsBeingSaved() {
+        val settings = HeldSettings(accepted)
+        val viewModel = heldViewModel(settings)
+        viewModel.askMlabConsent()
+        viewModel.answerMlabConsent(false)
+
+        viewModel.onBack()
+        viewModel.startSpeedTest(MLAB)
+        assertTrue(mlab.runs.isEmpty())
+        finishSaves(settings)
+
+        assertTrue(mlab.runs.isEmpty())
+        assertEquals(false, settings.settings.mlabConsent)
+    }
+
+    @Test
+    fun anotherSettingSavedDuringARevocationKeepsTheNo() {
+        val settings = HeldSettings(accepted)
+        val viewModel = heldViewModel(settings)
+        viewModel.askMlabConsent()
+        viewModel.answerMlabConsent(false)
+
+        viewModel.setLanguage(AppLanguage.SPANISH)
+        finishSaves(settings)
+
+        eventually("both saved") { viewModel.uiState.value.settings.language == AppLanguage.SPANISH.tag }
+        assertEquals(false, settings.settings.mlabConsent)
+        assertEquals(AppLanguage.SPANISH.tag, settings.settings.language)
+        assertEquals(false, viewModel.uiState.value.settings.mlabConsent)
+    }
+
+    @Test
+    fun theAnswerSurvivesANewViewModel() {
+        val settings = MemorySettings()
+        prompted(settings).apply {
+            answerMlabConsent(true)
+            cancelSpeedTest()
+        }
+
+        prompted(settings)
+
+        assertEquals(2, mlab.runs.size)
+    }
+
+    @Test
+    fun pickingCyclesTheBackendsWithACleanScreen() {
+        val viewModel = running()
+        viewModel.pickSpeedTestBackend()
+        assertEquals("not while running", CLOUDFLARE, viewModel.speedTest.backend)
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        val runId: Int = viewModel.speedTest.runId
+
+        viewModel.pickSpeedTestBackend()
+
+        assertEquals(listOf(CLOUDFLARE, MLAB), viewModel.uiState.value.speedTestChoices)
+        assertEquals(MLAB, viewModel.speedTest.backend)
+        assertEquals(runId + 1, viewModel.speedTest.runId)
+        assertIdle(viewModel.speedTest)
+        viewModel.pickSpeedTestBackend()
+        assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
+        assertTrue(mlab.runs.isEmpty())
+    }
+
+    @Test
+    fun aMissingLatencyValueKeepsTheOneShown() {
+        val viewModel = running()
+        val run = cloudflare.runs.single()
+
+        run.onProgress(SpeedTestProgress.Latency(12.0, null))
+        run.onProgress(SpeedTestProgress.Latency(null, 2.0))
+
+        assertEquals(12.0, viewModel.speedTest.pingMillis)
+        assertEquals(2.0, viewModel.speedTest.jitterMillis)
     }
 
     @Test

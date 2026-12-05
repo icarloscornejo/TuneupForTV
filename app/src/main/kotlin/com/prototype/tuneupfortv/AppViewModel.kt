@@ -38,6 +38,7 @@ import com.prototype.tuneupfortv.ui.AppLanguage
 import com.prototype.tuneupfortv.ui.AppUiState
 import com.prototype.tuneupfortv.ui.BatchResult
 import com.prototype.tuneupfortv.ui.BatchVerdict
+import com.prototype.tuneupfortv.ui.ConsentPrompt
 import com.prototype.tuneupfortv.ui.DebloatPhase
 import com.prototype.tuneupfortv.ui.DebloatTab
 import com.prototype.tuneupfortv.ui.DebloatUi
@@ -64,6 +65,8 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** What the user is doing, apart from the device: where they are, what they typed, what is being confirmed. */
@@ -82,6 +85,10 @@ private data class LocalState(
     val launcher: LauncherUi = LauncherUi(),
     val update: UpdateUi = UpdateUi(),
     val speedTest: SpeedTestUi = SpeedTestUi(),
+    /** An M-Lab answer is being stored. Kept outside [speedTest], so that no reset of the screen clears it. */
+    val consentSaving: Boolean = false,
+    /** A no that could not be stored: the older yes on disk must not count while the app is open. */
+    val mlabDeclined: Boolean = false,
 ) {
     private val onProcesses: Boolean get() = backStack.isInProcesses()
 
@@ -119,14 +126,17 @@ class AppViewModel(
     private val localState: MutableStateFlow<LocalState> =
         MutableStateFlow(LocalState(settingsStorage.load(), update = UpdateUi(installedVersion = installedVersionName, installedCode = installedVersionCode)))
     private var connectJob: Job? = null
+    private val speedTestChoices: List<SpeedTestBackendId> = speedTestBackends.map { it.id }.sorted()
+    private val firstSpeedTestBackend: SpeedTestBackendId = speedTestChoices.firstOrNull() ?: SpeedTestBackendId.CLOUDFLARE
+    private val settingsMutex = Mutex()
 
     val uiState: StateFlow<AppUiState> =
         combine(localState, session.state) { local, sessionState ->
-            AppUiState(local.settings, local.settingsSaveFailed, local.backStack, sessionState, local.filter, local.selectedPackage, local.action, local.selecting, local.selection, local.debloat, local.launcher, local.update, local.speedTest)
+            AppUiState(local.settings, local.settingsSaveFailed, local.backStack, sessionState, local.filter, local.selectedPackage, local.action, local.selecting, local.selection, local.debloat, local.launcher, local.update, local.speedTest, speedTestChoices)
         }.stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
-            AppUiState(localState.value.settings, false, localState.value.backStack, session.state.value, localState.value.filter, null, ActionUi.None, false, emptySet(), update = localState.value.update, speedTest = localState.value.speedTest),
+            AppUiState(localState.value.settings, false, localState.value.backStack, session.state.value, localState.value.filter, null, ActionUi.None, false, emptySet(), update = localState.value.update, speedTest = localState.value.speedTest, speedTestChoices = speedTestChoices),
         )
 
     init {
@@ -150,8 +160,7 @@ class AppViewModel(
         localState.update { it.copy(backStack = it.backStack + screen, selectedPackage = null) }
         if (screen == Screen.SPEED_TEST) {
             localState.update { local ->
-                val first: SpeedTestBackendId = speedTestBackends.minOfOrNull { it.id } ?: SpeedTestBackendId.CLOUDFLARE
-                if (local.speedTest.running) local else local.copy(speedTest = SpeedTestUi(runId = local.speedTest.runId + 1, backend = first))
+                if (local.speedTest.running) local else local.copy(speedTest = local.speedTest.fresh(firstSpeedTestBackend))
             }
         }
         // The health screen always shows a fresh look, and so do the processes: what is running changes between visits.
@@ -168,6 +177,11 @@ class AppViewModel(
     /** Back closes an action screen first, then goes up a level. While a change is being made it does nothing. */
     override fun onBack() {
         if (localState.value.backStack.last() == Screen.SPEED_TEST) {
+            // With the consent question open, Back only closes it.
+            if (localState.value.speedTest.consent != null) {
+                localState.update { it.copy(speedTest = it.speedTest.fresh(firstSpeedTestBackend)) }
+                return
+            }
             cancelSpeedTest()
             back()
             return
@@ -204,7 +218,7 @@ class AppViewModel(
 
     /** The notice is the first step of the intro: once accepted, the app connects by itself. */
     override fun acceptNotice() =
-        saveSettings(localState.value.settings.copy(noticeAccepted = true), onSaved = {
+        saveSettings({ it.copy(noticeAccepted = true) }, onSaved = {
             connect()
             checkUpdate(silent = true)
         })
@@ -263,8 +277,7 @@ class AppViewModel(
     // endregion
 
     override fun dismissUntested(model: String) {
-        val settings = localState.value.settings
-        saveSettings(settings.copy(dismissedUntestedModels = settings.dismissedUntestedModels + model))
+        saveSettings({ it.copy(dismissedUntestedModels = it.dismissedUntestedModels + model) })
     }
 
     // region speed test
@@ -275,9 +288,15 @@ class AppViewModel(
         val chosen: SpeedTestBackend = speedTestBackends.firstOrNull { it.id == backend } ?: return
         // Checked and set in one step, so a repeated press of the remote cannot start a second run.
         val before = localState.getAndUpdate { local ->
-            if (local.speedTest.running) local else local.copy(speedTest = SpeedTestUi(runId = local.speedTest.runId + 1, backend = backend, running = true))
+            val fresh: SpeedTestUi = local.speedTest.fresh(backend)
+            when {
+                local.speedTest.running || local.waitsForConsentSave(backend) -> local
+                // Nothing contacts M-Lab without a stored yes: the question comes instead of the run.
+                local.lacksConsent(backend) -> local.copy(speedTest = fresh.copy(consent = ConsentPrompt.FOR_RUN))
+                else -> local.copy(speedTest = fresh.copy(running = true))
+            }
         }
-        if (before.speedTest.running) return
+        if (before.speedTest.running || before.waitsForConsentSave(backend) || before.lacksConsent(backend)) return
         val runId: Int = before.speedTest.runId + 1
         speedTestJob = viewModelScope.launch {
             try {
@@ -305,9 +324,63 @@ class AppViewModel(
 
     override fun cancelSpeedTest() {
         // The new id comes first: whatever the run still reports from now on is dropped.
-        localState.update { it.copy(speedTest = SpeedTestUi(runId = it.speedTest.runId + 1, backend = it.speedTest.backend)) }
+        localState.update { it.copy(speedTest = it.speedTest.fresh(it.speedTest.backend)) }
         speedTestJob?.cancel()
     }
+
+    override fun answerMlabConsent(accepted: Boolean) {
+        val before = localState.getAndUpdate { local ->
+            if (local.speedTest.consent == null || local.consentSaving) local else local.copy(consentSaving = true)
+        }
+        val prompt: ConsentPrompt = before.speedTest.consent ?: return
+        if (before.consentSaving) return
+        val runId: Int = before.speedTest.runId
+        saveSettings(
+            { it.copy(mlabConsent = accepted) },
+            onSaved = {
+                localState.update { it.copy(consentSaving = false, mlabDeclined = false) }
+                // A prompt left behind (Back, another start) only stores the answer.
+                updateSpeedTest(runId) {
+                    when {
+                        !accepted -> it.fresh(firstSpeedTestBackend)
+                        else -> it.copy(consent = null, consentSaveFailed = false)
+                    }
+                }
+                val local: LocalState = localState.value
+                val stillWaiting: Boolean = local.speedTest.runId == runId && local.backStack.last() == Screen.SPEED_TEST
+                if (accepted && prompt == ConsentPrompt.FOR_RUN && stillWaiting) startSpeedTest(SpeedTestBackendId.MLAB)
+            },
+            onFailed = {
+                localState.update { it.copy(consentSaving = false, mlabDeclined = it.mlabDeclined || !accepted) }
+                updateSpeedTest(runId) { it.copy(consentSaveFailed = true) }
+            },
+        )
+    }
+
+    override fun askMlabConsent() = localState.update { local ->
+        if (local.speedTest.running) {
+            local
+        } else {
+            local.copy(speedTest = local.speedTest.copy(consent = ConsentPrompt.FOR_ANSWER_ONLY, consentSaveFailed = false))
+        }
+    }
+
+    override fun pickSpeedTestBackend() = localState.update { local ->
+        if (local.speedTest.running || speedTestChoices.isEmpty()) {
+            local
+        } else {
+            val next: Int = (speedTestChoices.indexOf(local.speedTest.backend) + 1) % speedTestChoices.size
+            local.copy(speedTest = local.speedTest.fresh(speedTestChoices[next]))
+        }
+    }
+
+    /** An idle screen for [backend]. The new id drops whatever was still on its way to the old one. */
+    private fun SpeedTestUi.fresh(backend: SpeedTestBackendId): SpeedTestUi = SpeedTestUi(runId = runId + 1, backend = backend)
+
+    private fun LocalState.waitsForConsentSave(backend: SpeedTestBackendId): Boolean = backend == SpeedTestBackendId.MLAB && consentSaving
+
+    private fun LocalState.lacksConsent(backend: SpeedTestBackendId): Boolean =
+        backend == SpeedTestBackendId.MLAB && (mlabDeclined || settings.mlabConsent != true)
 
     /** Progress and endings come from other threads and can land late, so the run is checked inside the update. */
     private fun updateSpeedTest(runId: Int, transform: (SpeedTestUi) -> SpeedTestUi) =
@@ -319,7 +392,8 @@ class AppViewModel(
     private fun SpeedTestUi.with(progress: SpeedTestProgress): SpeedTestUi =
         when (progress) {
             is SpeedTestProgress.Started -> copy(phase = progress.phase)
-            is SpeedTestProgress.Latency -> copy(pingMillis = progress.pingMillis, jitterMillis = progress.jitterMillis)
+            is SpeedTestProgress.Latency ->
+                copy(pingMillis = progress.pingMillis ?: pingMillis, jitterMillis = progress.jitterMillis ?: jitterMillis)
             is SpeedTestProgress.Download -> copy(downloadMbps = progress.mbps)
             is SpeedTestProgress.Upload -> copy(uploadMbps = progress.mbps)
         }
@@ -729,8 +803,7 @@ class AppViewModel(
                 launcher = local.launcher.copy(outcome = null, confirming = false),
             )
         }
-        val current = localState.value.settings
-        if (!current.debloatWizardDone) saveSettings(current.copy(debloatWizardDone = true))
+        if (!localState.value.settings.debloatWizardDone) saveSettings({ it.copy(debloatWizardDone = true) })
     }
 
     override fun restartDebloatWizard() {
@@ -983,25 +1056,31 @@ class AppViewModel(
 
     /** Saves the language; the activity sees the new value in the state and restarts with it. */
     override fun setLanguage(language: AppLanguage) {
-        saveSettings(localState.value.settings.copy(language = language.tag))
+        saveSettings({ it.copy(language = language.tag) })
     }
 
     override fun setViewMode(mode: ViewMode) {
-        val local = localState.value
-        saveSettings(
-            if (local.backStack.isInProcesses()) local.settings.copy(processesViewMode = mode.tag) else local.settings.copy(packagesViewMode = mode.tag),
-        )
+        val onProcesses: Boolean = localState.value.backStack.isInProcesses()
+        saveSettings({ if (onProcesses) it.copy(processesViewMode = mode.tag) else it.copy(packagesViewMode = mode.tag) })
     }
 
-    private fun saveSettings(newSettings: AppSettings, onSaved: () -> Unit = {}) {
+    /**
+     * Writes go one at a time and [transform] applies to what the previous one stored, so a slow write cannot
+     * bring back a value another one changed.
+     */
+    private fun saveSettings(transform: (AppSettings) -> AppSettings, onSaved: () -> Unit = {}, onFailed: () -> Unit = {}) {
         viewModelScope.launch {
-            try {
-                withContext(ioDispatcher) { settingsStorage.save(newSettings) }
-                localState.update { it.copy(settings = newSettings, settingsSaveFailed = false) }
-                onSaved()
-            } catch (error: IOException) {
-                // The change could not be stored, so the screen keeps the previous value and says so.
-                localState.update { it.copy(settingsSaveFailed = true) }
+            settingsMutex.withLock {
+                val newSettings: AppSettings = transform(localState.value.settings)
+                try {
+                    withContext(ioDispatcher) { settingsStorage.save(newSettings) }
+                    localState.update { it.copy(settings = newSettings, settingsSaveFailed = false) }
+                    onSaved()
+                } catch (error: IOException) {
+                    // The change could not be stored, so the screen keeps the previous value and says so.
+                    localState.update { it.copy(settingsSaveFailed = true) }
+                    onFailed()
+                }
             }
         }
     }

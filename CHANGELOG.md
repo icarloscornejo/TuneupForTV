@@ -12,6 +12,9 @@ All notable changes to this project are written here. The format follows
   with live values, Cancel, and a line saying what the download rate is enough to stream (4K, 1080p, 720p or not
   enough for HD). It works without an ADB connection, so it also opens from the screens shown when the TV has not
   let Tuneup in.
+- M-Lab (NDT7) as a second speed test service, picked on the screen or offered when Cloudflare fails. M-Lab
+  publishes every result, including the IP address, so nothing is sent to it until you accept, and the answer can be
+  changed.
 
 ## [1.1.0] - 2026-11-02
 

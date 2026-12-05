@@ -18,6 +18,8 @@ data class AppSettings(
     val debloatWizardDone: Boolean = false,
     /** The models whose "not tested" warning the user acknowledged: Home stops showing it for them. */
     val dismissedUntestedModels: Set<String> = emptySet(),
+    /** The answer to M-Lab publishing the results and the IP address; null until asked. Only true allows contacting it. */
+    val mlabConsent: Boolean? = null,
 )
 
 interface SettingsStorage {

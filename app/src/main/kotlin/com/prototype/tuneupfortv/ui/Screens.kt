@@ -148,7 +148,7 @@ fun TuneupApp(state: AppUiState, actions: AppActions) {
             Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
                     !noticeAccepted -> NoticeScreen(onAccept = actions::acceptNotice)
-                    onSpeedTest -> SpeedTestScreen(state.speedTest, actions)
+                    onSpeedTest -> SpeedTestScreen(state, actions)
                     connected == null -> IntroScreen(state.session, actions)
                     state.action != ActionUi.None -> ActionOverlay(state, connected, actions)
                     else -> when (state.screen) {
@@ -159,7 +159,7 @@ fun TuneupApp(state: AppUiState, actions: AppActions) {
                         Screen.HEALTH -> HealthScreen(connected, actions)
                         Screen.DEBLOAT -> DebloatScreen(state, connected, actions)
                         Screen.SETTINGS -> SettingsScreen(state, connected, actions)
-                        Screen.SPEED_TEST -> SpeedTestScreen(state.speedTest, actions)
+                        Screen.SPEED_TEST -> SpeedTestScreen(state, actions)
                     }
                 }
             }

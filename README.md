@@ -51,6 +51,14 @@ endless settings: only speed and simplicity.
 even when Tuneup could not connect to the TV's ADB. Running it contacts `speed.cloudflare.com` and moves real data, so
 mind that on a metered connection.
 
+Besides Cloudflare, which is the default, the test can run against [M-Lab](https://www.measurementlab.net) (Measurement
+Lab): pick it with **Service**, or take the offer when Cloudflare fails. M-Lab publishes the results of every test as
+open data, including your IP address, so Tuneup asks first and contacts nothing of M-Lab until you accept; the answer
+can be changed on the same screen. Once you accept, a test asks `locate.measurementlab.net` for a nearby server and
+exchanges test data with it, sending the app's name and, as any connection does, your IP address. About your rights
+over that data, see [M-Lab's privacy policy](https://www.measurementlab.net/privacy/) and the contact it gives; for
+questions about the app, open a [GitHub issue](https://github.com/icarloscornejo/TuneupForTV/issues).
+
 Every change asks first, says what it will do, and is written to a journal, so a half-done change is found and shown
 at the next start.
 

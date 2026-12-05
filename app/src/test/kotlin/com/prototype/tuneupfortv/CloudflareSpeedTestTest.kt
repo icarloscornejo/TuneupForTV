@@ -162,7 +162,7 @@ class CloudflareSpeedTestTest {
         val latencies = events.filterIsInstance<SpeedTestProgress.Latency>()
         assertNull("one sample has no jitter", latencies.first().jitterMillis)
         assertTrue("$latencies", latencies.drop(1).isNotEmpty() && latencies.drop(1).all { it.jitterMillis!! >= 0 })
-        assertTrue("$latencies", latencies.all { it.pingMillis > 0 })
+        assertTrue("$latencies", latencies.all { it.pingMillis!! > 0 })
 
         val downloads: List<Double> = events.filterIsInstance<SpeedTestProgress.Download>().map { it.mbps }
         val uploads: List<Double> = events.filterIsInstance<SpeedTestProgress.Upload>().map { it.mbps }
@@ -251,8 +251,10 @@ class CloudflareSpeedTestTest {
 
         val result: SpeedTestResult = run(config)
 
-        assertTrue("$result", result.pingMillis > 30 && result.pingMillis < 95)
-        assertTrue("$result", result.jitterMillis > 40 && result.jitterMillis < 85)
+        val ping: Double = result.pingMillis!!
+        val jitter: Double = result.jitterMillis!!
+        assertTrue("$result", ping > 30 && ping < 95)
+        assertTrue("$result", jitter > 40 && jitter < 85)
         val latencyRequests = fake.requests.filter { it.isLatency }
         assertEquals(config.latencySamples + 1, latencyRequests.size)
         assertEquals("one reused connection", 1, latencyRequests.map { it.connectionId }.toSet().size)

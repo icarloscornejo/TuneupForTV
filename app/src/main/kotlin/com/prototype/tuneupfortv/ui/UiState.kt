@@ -32,6 +32,9 @@ enum class ViewMode(val tag: String) {
 
 enum class Screen { HOME, PACKAGES, PACKAGE_DETAIL, PROCESSES, HEALTH, DEBLOAT, SETTINGS, SPEED_TEST }
 
+/** Why the M-Lab consent question is open: a test waits for it, or the user only wants to change the answer. */
+enum class ConsentPrompt { FOR_RUN, FOR_ANSWER_ONLY }
+
 /** The speed test screen: the run going on (or the last one) against [backend]. Values stay null until measured. */
 data class SpeedTestUi(
     /** Tells runs apart, so whatever a left behind run still reports is dropped. Never goes back. */
@@ -47,6 +50,8 @@ data class SpeedTestUi(
     /** The backend to try after a failure. It runs only if the user accepts. */
     val offer: SpeedTestBackendId? = null,
     val finished: Boolean = false,
+    val consent: ConsentPrompt? = null,
+    val consentSaveFailed: Boolean = false,
 )
 
 /** Whether the list the user is in is Processes: a package page opened from Processes belongs to it. */
@@ -250,6 +255,8 @@ data class AppUiState(
     val launcher: LauncherUi = LauncherUi(),
     val update: UpdateUi = UpdateUi(),
     val speedTest: SpeedTestUi = SpeedTestUi(),
+    /** The services the user can pick from, in their offering order. */
+    val speedTestChoices: List<SpeedTestBackendId> = emptyList(),
 ) {
     val screen: Screen get() = backStack.last()
     val connected: SessionState.Connected? get() = session as? SessionState.Connected
@@ -332,6 +339,15 @@ interface AppActions {
     /** Does nothing while a test is running. */
     fun startSpeedTest(backend: SpeedTestBackendId)
     fun cancelSpeedTest()
+
+    /** Answers the open consent question; ignored while none is open. */
+    fun answerMlabConsent(accepted: Boolean)
+
+    /** Opens the consent question to change the answer, without running anything. */
+    fun askMlabConsent()
+
+    /** Chooses the next service. Does nothing while a test is running. */
+    fun pickSpeedTestBackend()
     fun startLauncher()
     fun undoLauncher()
 }

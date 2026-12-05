@@ -483,6 +483,13 @@
     <string name="speed_start">Start</string>
     <string name="speed_again">Test again</string>
     <string name="speed_try_with">Try with %1$s</string>
+    <string name="speed_service">Service: %1$s</string>
+    <string name="speed_consent_text">M-Lab (Measurement Lab) runs this test. M-Lab publishes the results of every test as open data, including your IP address. Nothing is sent to M-Lab unless you accept. Privacy policy: measurementlab.net/privacy</string>
+    <string name="speed_consent_accept">Accept</string>
+    <string name="speed_consent_decline">Decline</string>
+    <string name="speed_consent_yes">M-Lab consent: yes</string>
+    <string name="speed_consent_no">M-Lab consent: no</string>
+    <string name="speed_consent_not_saved">Your answer could not be saved.</string>
     <string name="speed_phase_starting">Starting…</string>
     <string name="speed_phase_latency">Measuring ping…</string>
     <string name="speed_phase_download">Measuring download…</string>

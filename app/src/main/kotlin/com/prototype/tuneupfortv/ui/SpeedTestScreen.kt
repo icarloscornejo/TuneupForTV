@@ -30,13 +30,22 @@ import com.prototype.tuneupfortv.speedtest.verdictFor
 
 /** Needs no connection to the TV's ADB, so it also opens from the screens shown while there is none. */
 @Composable
-fun SpeedTestScreen(ui: SpeedTestUi, actions: AppActions) {
+fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
+    val ui: SpeedTestUi = state.speedTest
     val primaryFocus = remember { FocusRequester() }
     var hadOffer by remember { mutableStateOf(false) }
-    // The focused offer button goes away when it is accepted: the focus moves to the primary one.
-    LaunchedEffect(ui.offer) {
-        if (ui.offer == null && hadOffer) primaryFocus.requestFocus()
+    // The focused offer button goes away when it is accepted: the focus moves to the primary one. An offer that a
+    // pick clears leaves the focus where it is, and the consent question takes it by itself.
+    LaunchedEffect(ui.offer, ui.consent) {
+        if (ui.consent != null) return@LaunchedEffect
+        if (ui.offer == null && hadOffer && ui.running) primaryFocus.requestFocus()
         hadOffer = ui.offer != null
+    }
+    var hadConsent by remember { mutableStateOf(false) }
+    // The question's buttons go away with it.
+    LaunchedEffect(ui.consent) {
+        if (ui.consent == null && hadConsent) primaryFocus.requestFocus()
+        hadConsent = ui.consent != null
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.vp)) {
         ScreenHeader(stringResource(R.string.speed_title), stringResource(R.string.speed_subtitle, backendName(ui.backend)))
@@ -51,6 +60,7 @@ fun SpeedTestScreen(ui: SpeedTestUi, actions: AppActions) {
             val error: SpeedTestError? = ui.error
             val downloadMbps: Double? = ui.downloadMbps
             when {
+                ui.consent != null -> ConsentPanel(ui.consentSaveFailed, actions)
                 ui.running -> LoadingRow(phaseLabel(ui.phase))
                 error != null -> Banner(errorMessage(error), Tone.DANGER)
                 ui.finished && downloadMbps != null -> Text(verdictLabel(verdictFor(downloadMbps)), style = MaterialTheme.typography.titleLarge)
@@ -68,11 +78,40 @@ fun SpeedTestScreen(ui: SpeedTestUi, actions: AppActions) {
                 ),
                 onClick = { if (ui.running) actions.cancelSpeedTest() else actions.startSpeedTest(ui.backend) },
                 modifier = Modifier.focusRequester(primaryFocus),
-                requestInitialFocus = true,
+                requestInitialFocus = ui.consent == null,
                 style = ButtonStyle.PRIMARY,
             )
             ui.offer?.let { offer ->
                 FocusButton(stringResource(R.string.speed_try_with, backendName(offer)), onClick = { actions.startSpeedTest(offer) })
+            }
+            if (!ui.running && state.speedTestChoices.size > 1) {
+                FocusButton(stringResource(R.string.speed_service, backendName(ui.backend)), onClick = actions::pickSpeedTestBackend)
+            }
+            val consent: Boolean? = state.settings.mlabConsent
+            if (!ui.running && consent != null) {
+                FocusButton(
+                    stringResource(if (consent) R.string.speed_consent_yes else R.string.speed_consent_no),
+                    onClick = actions::askMlabConsent,
+                )
+            }
+        }
+    }
+}
+
+/** Declining is the focused, safe choice. */
+@Composable
+private fun ConsentPanel(saveFailed: Boolean, actions: AppActions) {
+    Panel(Modifier.fillMaxWidth(), padding = 28.vp, scrollable = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.vp)) {
+            Text(stringResource(R.string.speed_consent_text), style = MaterialTheme.typography.bodyMedium)
+            if (saveFailed) Banner(stringResource(R.string.speed_consent_not_saved), Tone.DANGER)
+            Row(horizontalArrangement = Arrangement.spacedBy(24.vp)) {
+                FocusButton(stringResource(R.string.speed_consent_accept), onClick = { actions.answerMlabConsent(true) })
+                FocusButton(
+                    stringResource(R.string.speed_consent_decline),
+                    onClick = { actions.answerMlabConsent(false) },
+                    requestInitialFocus = true,
+                )
             }
         }
     }
