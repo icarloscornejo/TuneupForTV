@@ -6,6 +6,8 @@ All notable changes to this project are written here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-05
+
 ### Added
 
 - A speed test screen, on a card on Home: download, upload, ping and jitter measured against speed.cloudflare.com,
@@ -56,6 +58,7 @@ All notable changes to this project are written here. The format follows
 
 First release.
 
-[Unreleased]: https://github.com/icarloscornejo/TuneupForTV/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/icarloscornejo/TuneupForTV/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/icarloscornejo/TuneupForTV/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/icarloscornejo/TuneupForTV/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/icarloscornejo/TuneupForTV/releases/tag/v1.0.0

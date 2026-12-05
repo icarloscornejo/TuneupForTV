@@ -15,7 +15,7 @@ val keystoreProperties: Properties = Properties().apply {
 }
 
 // The one place the version is written. Follows Semantic Versioning (MAJOR.MINOR.PATCH); the code is derived from it.
-val appVersion = "1.1.0"
+val appVersion = "1.2.0"
 val (versionMajor, versionMinor, versionPatch) = appVersion.split(".").map(String::toInt)
 
 android {
