@@ -10,9 +10,9 @@
         android:name="android.software.leanback"
         android:required="false" />
 
-    <!-- The network is used for the ADB socket, for the speed test (speed.cloudflare.com, or M-Lab once the user
-         accepts) and, in the optional launcher step, to look up and download the latest LightLauncher release from
-         GitHub. -->
+    <!-- The network is used for the ADB socket, for the speed test (speed.cloudflare.com, M-Lab once the user
+         accepts, or the fast.com page when the user opens it) and, in the optional launcher step, to look up and
+         download the latest LightLauncher release from GitHub. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Settings' "Check for updates" installs a newer Tuneup downloaded from GitHub through a PackageInstaller session.

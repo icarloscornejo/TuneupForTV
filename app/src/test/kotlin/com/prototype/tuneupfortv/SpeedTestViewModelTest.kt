@@ -8,6 +8,7 @@ import com.prototype.tuneupfortv.session.SessionState
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackend
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId.CLOUDFLARE
+import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId.FAST
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId.MLAB
 import com.prototype.tuneupfortv.speedtest.SpeedTestError
 import com.prototype.tuneupfortv.speedtest.SpeedTestException
@@ -108,9 +109,12 @@ class SpeedTestViewModelTest {
     }
 
     private fun viewModel(
-        gatewayGate: CompletableDeferred<Unit> = CompletableDeferred(Unit),
+        // Never completes unless a test asks: loading a snapshot leaves work on Dispatchers.Default that can
+        // outlive the test and touch Dispatchers.Main while the next one replaces it.
+        gatewayGate: CompletableDeferred<Unit> = CompletableDeferred(),
         settings: SettingsStorage = MemorySettings(),
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        fastComAvailable: Boolean = false,
     ): AppViewModel =
         AppViewModel(
             settingsStorage = settings,
@@ -128,6 +132,7 @@ class SpeedTestViewModelTest {
             ),
             ioDispatcher = ioDispatcher,
             speedTestBackends = listOf(cloudflare, mlab),
+            fastComAvailable = fastComAvailable,
         )
 
     private fun eventually(description: String, condition: () -> Boolean) {
@@ -519,6 +524,86 @@ class SpeedTestViewModelTest {
         assertTrue(mlab.runs.isEmpty())
     }
 
+    private fun withFastCom(settings: SettingsStorage = MemorySettings()): AppViewModel =
+        viewModel(settings = settings, fastComAvailable = true).apply { open(Screen.SPEED_TEST) }
+
+    private fun fastComOpen(): AppViewModel = withFastCom().apply { startSpeedTest(FAST) }
+
+    @Test
+    fun fastComIsTheLastChoiceOnlyWhenTheDeviceCanShowIt() {
+        val viewModel = withFastCom()
+
+        assertEquals(listOf(CLOUDFLARE, MLAB, FAST), viewModel.uiState.value.speedTestChoices)
+        repeat(2) { viewModel.pickSpeedTestBackend() }
+        assertEquals(FAST, viewModel.speedTest.backend)
+        viewModel.pickSpeedTestBackend()
+        assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
+        assertEquals(listOf(CLOUDFLARE, MLAB), viewModel().uiState.value.speedTestChoices)
+    }
+
+    @Test
+    fun startingFastComOpensItsPageWithoutARunOrAQuestion() {
+        val viewModel = fastComOpen()
+
+        assertTrue(viewModel.speedTest.webOpen)
+        assertFalse(viewModel.speedTest.running)
+        assertNull(viewModel.speedTest.consent)
+        assertEquals(FAST, viewModel.speedTest.backend)
+        assertTrue(cloudflare.runs.isEmpty() && mlab.runs.isEmpty())
+    }
+
+    @Test
+    fun aMlabFailureOffersFastComAndACloudflareFailureStillOffersMlab() {
+        val viewModel = withFastCom(MemorySettings().apply { save(accepted) })
+        viewModel.startSpeedTest(CLOUDFLARE)
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertEquals(MLAB, viewModel.speedTest.offer)
+
+        viewModel.startSpeedTest(MLAB)
+        mlab.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertEquals(FAST, viewModel.speedTest.offer)
+
+        viewModel.startSpeedTest(FAST)
+        assertTrue(viewModel.speedTest.webOpen)
+    }
+
+    @Test
+    fun withoutAWebViewFastComIsNeitherOfferedNorOpened() {
+        val viewModel = viewModel(settings = MemorySettings().apply { save(accepted) }).apply { open(Screen.SPEED_TEST) }
+        viewModel.startSpeedTest(MLAB)
+        mlab.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertNull(viewModel.speedTest.offer)
+        val before: SpeedTestUi = viewModel.speedTest
+
+        viewModel.startSpeedTest(FAST)
+
+        assertEquals(before, viewModel.speedTest)
+    }
+
+    @Test
+    fun oneBackClosesFastComAndStaysOnTheSpeedTest() {
+        val viewModel = fastComOpen()
+        val backStack = viewModel.uiState.value.backStack
+
+        viewModel.onBack()
+
+        assertFalse(viewModel.speedTest.webOpen)
+        assertEquals(FAST, viewModel.speedTest.backend)
+        assertEquals(backStack, viewModel.uiState.value.backStack)
+    }
+
+    @Test
+    fun leavingTheAppClosesFastComAndDoesNothingWhenItIsClosed() {
+        val viewModel = fastComOpen()
+
+        viewModel.closeFastCom()
+        assertFalse(viewModel.speedTest.webOpen)
+        val runId: Int = viewModel.speedTest.runId
+        viewModel.closeFastCom()
+
+        assertEquals(runId, viewModel.speedTest.runId)
+    }
+
     @Test
     fun aMissingLatencyValueKeepsTheOneShown() {
         val viewModel = running()
@@ -549,7 +634,7 @@ class SpeedTestViewModelTest {
     @Test
     fun theTestRunsWhenTheSessionFailed() {
         fake.failure = DeviceFailure.Unreachable
-        val viewModel = viewModel()
+        val viewModel = viewModel(CompletableDeferred(Unit))
         eventually("failed") { viewModel.uiState.value.session is SessionState.Failed }
 
         viewModel.open(Screen.SPEED_TEST)

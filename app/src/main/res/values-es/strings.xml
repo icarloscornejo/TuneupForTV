@@ -473,6 +473,11 @@
     <string name="speed_mbps">Mbps</string>
     <string name="speed_ms">ms</string>
     <string name="speed_start">Empezar</string>
+    <string name="speed_fast_subtitle">fast.com, en su propia página</string>
+    <string name="speed_fast_info">Abre la página de fast.com, de Netflix. El resultado es de fast.com, no lo mide Tuneup.</string>
+    <string name="speed_fast_open">Abrir fast.com</string>
+    <string name="speed_fast_header">Esto lo mide fast.com, Tuneup no lo lee. Presioná Atrás para volver.</string>
+    <string name="speed_fast_error">No se pudo mostrar fast.com. Presioná Atrás para volver.</string>
     <string name="speed_again">Probar de nuevo</string>
     <string name="speed_try_with">Probar con %1$s</string>
     <string name="speed_service">Servicio: %1$s</string>

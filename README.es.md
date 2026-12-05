@@ -60,6 +60,12 @@ como toda conexión, tu dirección IP. Sobre tus derechos sobre esos datos, mir�
 [política de privacidad de M-Lab](https://www.measurementlab.net/privacy/) y el contacto que indica; para preguntas
 sobre la app, abrí un [issue en GitHub](https://github.com/icarloscornejo/TuneupForTV/issues).
 
+La última opción es [fast.com](https://fast.com), la prueba de Netflix: elegila con **Servicio** o aceptá la oferta
+cuando M-Lab falla. Tuneup solo muestra su página dentro de la app: el resultado es de fast.com, no lo mide la app. Al
+abrirla se conecta con fast.com y con los servidores de Netflix que usa, y mueve datos de verdad. La página no puede
+navegar fuera de fast.com, sus cookies se rechazan y su almacenamiento se borra, y **Atrás** regresa a la prueba de
+velocidad. En un equipo sin WebView no aparece.
+
 Todo cambio pregunta primero, dice qué va a hacer y queda escrito en un diario, así que un cambio a medias se encuentra
 y se muestra en el siguiente arranque.
 

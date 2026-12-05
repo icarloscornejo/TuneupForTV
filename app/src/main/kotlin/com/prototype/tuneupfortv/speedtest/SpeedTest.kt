@@ -30,8 +30,8 @@ interface SpeedTestBackend {
 }
 
 /** The backend to offer after [failed], or null when no later one is available. */
-fun nextBackend(failed: SpeedTestBackendId, available: List<SpeedTestBackend>): SpeedTestBackendId? =
-    available.map { it.id }.filter { it > failed }.minOrNull()
+fun nextBackend(failed: SpeedTestBackendId, available: List<SpeedTestBackendId>): SpeedTestBackendId? =
+    available.filter { it > failed }.minOrNull()
 
 data class SpeedTestConfig(
     val baseUrl: String = "https://speed.cloudflare.com",

@@ -32,6 +32,11 @@ import com.prototype.tuneupfortv.speedtest.verdictFor
 @Composable
 fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
     val ui: SpeedTestUi = state.speedTest
+    if (ui.webOpen) {
+        FastComScreen(actions)
+        return
+    }
+    val isFastCom: Boolean = ui.backend == SpeedTestBackendId.FAST
     val primaryFocus = remember { FocusRequester() }
     var hadOffer by remember { mutableStateOf(false) }
     // The focused offer button goes away when it is accepted: the focus moves to the primary one. An offer that a
@@ -48,7 +53,10 @@ fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
         hadConsent = ui.consent != null
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.vp)) {
-        ScreenHeader(stringResource(R.string.speed_title), stringResource(R.string.speed_subtitle, backendName(ui.backend)))
+        ScreenHeader(
+            stringResource(R.string.speed_title),
+            if (isFastCom) stringResource(R.string.speed_fast_subtitle) else stringResource(R.string.speed_subtitle, backendName(ui.backend)),
+        )
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.vp), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
             SpeedMetric(R.string.speed_download, ui.downloadMbps, R.string.speed_mbps, Modifier.weight(1f))
             SpeedMetric(R.string.speed_upload, ui.uploadMbps, R.string.speed_mbps, Modifier.weight(1f))
@@ -64,6 +72,7 @@ fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
                 ui.running -> LoadingRow(phaseLabel(ui.phase))
                 error != null -> Banner(errorMessage(error), Tone.DANGER)
                 ui.finished && downloadMbps != null -> Text(verdictLabel(verdictFor(downloadMbps)), style = MaterialTheme.typography.titleLarge)
+                isFastCom -> Text(stringResource(R.string.speed_fast_info), style = MaterialTheme.typography.titleLarge)
             }
         }
         Row(Modifier.padding(horizontal = 6.vp, vertical = 12.vp), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
@@ -72,6 +81,7 @@ fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
                 stringResource(
                     when {
                         ui.running -> R.string.cancel
+                        isFastCom -> R.string.speed_fast_open
                         ui.finished || ui.error != null -> R.string.speed_again
                         else -> R.string.speed_start
                     },

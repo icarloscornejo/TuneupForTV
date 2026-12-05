@@ -59,6 +59,12 @@ exchanges test data with it, sending the app's name and, as any connection does,
 over that data, see [M-Lab's privacy policy](https://www.measurementlab.net/privacy/) and the contact it gives; for
 questions about the app, open a [GitHub issue](https://github.com/icarloscornejo/TuneupForTV/issues).
 
+The last option is [fast.com](https://fast.com), Netflix's test, picked with **Service** or offered when M-Lab fails.
+Tuneup only shows its page inside the app: the result is fast.com's, not measured by the app. Opening it contacts
+fast.com and the Netflix servers it uses, and moves real data. The page cannot navigate away from fast.com, its cookies
+are refused and its storage is wiped, and **Back** returns to the speed test. It is not listed on a device without a
+WebView.
+
 Every change asks first, says what it will do, and is written to a journal, so a half-done change is found and shown
 at the next start.
 

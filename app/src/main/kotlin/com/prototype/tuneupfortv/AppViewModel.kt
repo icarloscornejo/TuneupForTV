@@ -122,11 +122,14 @@ class AppViewModel(
     installedVersionName: String = "",
     installedVersionCode: Long = 0,
     private val speedTestBackends: List<SpeedTestBackend> = emptyList(),
+    /** Whether the device can show a web page. fast.com is a page, not one of the [speedTestBackends]. */
+    fastComAvailable: Boolean = false,
 ) : ViewModel(), AppActions {
     private val localState: MutableStateFlow<LocalState> =
         MutableStateFlow(LocalState(settingsStorage.load(), update = UpdateUi(installedVersion = installedVersionName, installedCode = installedVersionCode)))
     private var connectJob: Job? = null
-    private val speedTestChoices: List<SpeedTestBackendId> = speedTestBackends.map { it.id }.sorted()
+    private val speedTestChoices: List<SpeedTestBackendId> =
+        (speedTestBackends.map { it.id } + listOfNotNull(SpeedTestBackendId.FAST.takeIf { fastComAvailable })).sorted()
     private val firstSpeedTestBackend: SpeedTestBackendId = speedTestChoices.firstOrNull() ?: SpeedTestBackendId.CLOUDFLARE
     private val settingsMutex = Mutex()
 
@@ -180,6 +183,10 @@ class AppViewModel(
             // With the consent question open, Back only closes it.
             if (localState.value.speedTest.consent != null) {
                 localState.update { it.copy(speedTest = it.speedTest.fresh(firstSpeedTestBackend)) }
+                return
+            }
+            if (localState.value.speedTest.webOpen) {
+                closeFastCom()
                 return
             }
             cancelSpeedTest()
@@ -285,6 +292,12 @@ class AppViewModel(
     private var speedTestJob: Job? = null
 
     override fun startSpeedTest(backend: SpeedTestBackendId) {
+        if (backend == SpeedTestBackendId.FAST && backend in speedTestChoices) {
+            localState.update { local ->
+                if (local.speedTest.running) local else local.copy(speedTest = local.speedTest.fresh(backend).copy(webOpen = true))
+            }
+            return
+        }
         val chosen: SpeedTestBackend = speedTestBackends.firstOrNull { it.id == backend } ?: return
         // Checked and set in one step, so a repeated press of the remote cannot start a second run.
         val before = localState.getAndUpdate { local ->
@@ -326,6 +339,10 @@ class AppViewModel(
         // The new id comes first: whatever the run still reports from now on is dropped.
         localState.update { it.copy(speedTest = it.speedTest.fresh(it.speedTest.backend)) }
         speedTestJob?.cancel()
+    }
+
+    override fun closeFastCom() = localState.update { local ->
+        if (local.speedTest.webOpen) local.copy(speedTest = local.speedTest.fresh(SpeedTestBackendId.FAST)) else local
     }
 
     override fun answerMlabConsent(accepted: Boolean) {
@@ -387,7 +404,7 @@ class AppViewModel(
         localState.update { if (it.speedTest.runId == runId) it.copy(speedTest = transform(it.speedTest)) else it }
 
     private fun failSpeedTest(runId: Int, error: SpeedTestError) =
-        updateSpeedTest(runId) { it.copy(running = false, phase = null, error = error, offer = nextBackend(it.backend, speedTestBackends)) }
+        updateSpeedTest(runId) { it.copy(running = false, phase = null, error = error, offer = nextBackend(it.backend, speedTestChoices)) }
 
     private fun SpeedTestUi.with(progress: SpeedTestProgress): SpeedTestUi =
         when (progress) {

@@ -1,7 +1,9 @@
 package com.prototype.tuneupfortv
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -39,6 +41,9 @@ class MainActivity : ComponentActivity() {
                     installedVersionName = container.installedVersionName,
                     installedVersionCode = container.installedVersionCode,
                     speedTestBackends = listOf(CloudflareSpeedTest(), Ndt7SpeedTest()),
+                    // The feature stays declared when the WebView package is disabled, so both are asked.
+                    fastComAvailable = application.packageManager.hasSystemFeature(PackageManager.FEATURE_WEBVIEW) &&
+                        WebView.getCurrentWebViewPackage() != null,
                 )
             }
         }

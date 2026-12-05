@@ -52,6 +52,8 @@ data class SpeedTestUi(
     val finished: Boolean = false,
     val consent: ConsentPrompt? = null,
     val consentSaveFailed: Boolean = false,
+    /** fast.com's page is shown in place of the screen. */
+    val webOpen: Boolean = false,
 )
 
 /** Whether the list the user is in is Processes: a package page opened from Processes belongs to it. */
@@ -339,6 +341,9 @@ interface AppActions {
     /** Does nothing while a test is running. */
     fun startSpeedTest(backend: SpeedTestBackendId)
     fun cancelSpeedTest()
+
+    /** Does nothing when fast.com's page is not shown. */
+    fun closeFastCom()
 
     /** Answers the open consent question; ignored while none is open. */
     fun answerMlabConsent(accepted: Boolean)

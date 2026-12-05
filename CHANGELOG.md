@@ -15,6 +15,8 @@ All notable changes to this project are written here. The format follows
 - M-Lab (NDT7) as a second speed test service, picked on the screen or offered when Cloudflare fails. M-Lab
   publishes every result, including the IP address, so nothing is sent to it until you accept, and the answer can be
   changed.
+- fast.com as the last speed test option, picked on the screen or offered when M-Lab fails: its page opens inside the
+  app, limited to fast.com, with no cookies kept, and Back returns. Its result is fast.com's, not measured by Tuneup.
 
 ## [1.1.0] - 2026-11-02
 
