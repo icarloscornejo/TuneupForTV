@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
                     // The feature stays declared when the WebView package is disabled, so both are asked.
                     fastComAvailable = application.packageManager.hasSystemFeature(PackageManager.FEATURE_WEBVIEW) &&
                         WebView.getCurrentWebViewPackage() != null,
+                    linkInfo = { activeLink(application) },
                 )
             }
         }

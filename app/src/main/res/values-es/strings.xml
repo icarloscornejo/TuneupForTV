@@ -476,7 +476,7 @@
     <string name="speed_fast_subtitle">fast.com, en su propia página</string>
     <string name="speed_fast_info">Abre la página de fast.com, de Netflix. El resultado es de fast.com, no lo mide Tuneup.</string>
     <string name="speed_fast_open">Abrir fast.com</string>
-    <string name="speed_fast_header">Esto lo mide fast.com, Tuneup no lo lee. Presioná Atrás para volver.</string>
+    <string name="speed_fast_header">Esto lo mide fast.com, Tuneup no lo lee. Este resultado depende del navegador de tu TV y puede marcar menos. Presioná Atrás para volver.</string>
     <string name="speed_fast_error">No se pudo mostrar fast.com. Presioná Atrás para volver.</string>
     <string name="speed_again">Probar de nuevo</string>
     <string name="speed_try_with">Probar con %1$s</string>
@@ -497,7 +497,24 @@
     <string name="speed_verdict_not_enough">No alcanza para ver en HD.</string>
     <string name="speed_error_no_network">No se pudo llegar al servidor de prueba. Revisá la red de la TV.</string>
     <string name="speed_error_refused">El servidor de prueba rechazó la prueba (estado %1$d).</string>
-    <string name="speed_error_rate_limited">El servidor de prueba está limitando las solicitudes. Probá más tarde.</string>
-    <string name="speed_error_rate_limited_wait">El servidor de prueba está limitando las solicitudes. Probá de nuevo en %1$d segundos.</string>
+    <string name="speed_error_rate_limited">El servidor de prueba está limitando las solicitudes.</string>
+    <string name="speed_cut_short">Prueba recortada: el servidor está limitando las solicitudes.</string>
+    <string name="speed_try_later">Probá de nuevo más tarde.</string>
+    <plurals name="speed_try_minutes">
+        <item quantity="one">Probá de nuevo en %1$d minuto.</item>
+        <item quantity="many">Probá de nuevo en %1$d de minutos.</item>
+        <item quantity="other">Probá de nuevo en %1$d minutos.</item>
+    </plurals>
+    <plurals name="speed_try_hours">
+        <item quantity="one">Probá de nuevo en %1$d hora.</item>
+        <item quantity="many">Probá de nuevo en %1$d de horas.</item>
+        <item quantity="other">Probá de nuevo en %1$d horas.</item>
+    </plurals>
+    <string name="speed_size_label">%1$s %2$d MB</string>
+    <string name="speed_link_wifi">Enlace Wi-Fi de este TV: %1$d Mbps. La descarga no puede ir mucho más rápido que el enlace.</string>
+    <string name="speed_link_ethernet">Enlace Ethernet de este TV: %1$d Mbps. La descarga no puede ir mucho más rápido que el enlace.</string>
+    <string name="speed_mlab_note">M-Lab usa una sola conexión a su servidor, así que puede marcar bastante menos de lo que tu línea da con varias.</string>
+    <string name="speed_fast_browser_note">Este resultado depende del navegador de tu TV y puede marcar menos.</string>
+    <string name="speed_fast_webview">Versión del navegador del TV (WebView): %1$s</string>
     <string name="speed_error_interrupted">La conexión se cortó antes de que terminara la prueba.</string>
 </resources>

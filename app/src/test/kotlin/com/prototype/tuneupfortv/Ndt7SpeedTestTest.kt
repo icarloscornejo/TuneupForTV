@@ -103,7 +103,7 @@ class Ndt7SpeedTestTest {
         assertEquals(12.0, result.pingMillis!!, 0.0001)
         assertEquals(3.0, result.jitterMillis!!, 0.0001)
         // 1 000 000 bytes in 1 000 000 microseconds.
-        assertEquals(8.0, result.uploadMbps, 0.0001)
+        assertEquals(8.0, result.uploadMbps!!, 0.0001)
         assertTrue("$result", result.downloadMbps > 0.5 && result.downloadMbps < 20)
         assertEquals(
             listOf(
@@ -182,7 +182,7 @@ class Ndt7SpeedTestTest {
 
         val result: SpeedTestResult = run(fake)
 
-        assertTrue("$result", result.uploadMbps > 0)
+        assertTrue("$result", result.uploadMbps!! > 0)
         assertEquals(15.0, result.pingMillis!!, 0.0001)
     }
 

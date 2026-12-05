@@ -1,5 +1,6 @@
 package com.prototype.tuneupfortv.ui
 
+import android.webkit.WebView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,8 +21,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.prototype.tuneupfortv.R
+import com.prototype.tuneupfortv.speedtest.LinkKind
+import com.prototype.tuneupfortv.speedtest.SizeRate
+import com.prototype.tuneupfortv.speedtest.Wait
+import com.prototype.tuneupfortv.speedtest.WaitUnit
+import com.prototype.tuneupfortv.speedtest.waitFor
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
 import com.prototype.tuneupfortv.speedtest.SpeedTestError
 import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
@@ -71,8 +79,8 @@ fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
                 ui.consent != null -> ConsentPanel(ui.consentSaveFailed, actions)
                 ui.running -> LoadingRow(phaseLabel(ui.phase))
                 error != null -> Banner(errorMessage(error), Tone.DANGER)
-                ui.finished && downloadMbps != null -> Text(verdictLabel(verdictFor(downloadMbps)), style = MaterialTheme.typography.titleLarge)
-                isFastCom -> Text(stringResource(R.string.speed_fast_info), style = MaterialTheme.typography.titleLarge)
+                ui.finished && downloadMbps != null -> ResultDetail(ui, downloadMbps)
+                isFastCom -> FastComInfo()
             }
         }
         Row(Modifier.padding(horizontal = 6.vp, vertical = 12.vp), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
@@ -106,6 +114,58 @@ fun SpeedTestScreen(state: AppUiState, actions: AppActions) {
             }
         }
     }
+}
+
+/** What the finished run says under its four figures. */
+@Composable
+private fun ResultDetail(ui: SpeedTestUi, downloadMbps: Double) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.vp)) {
+        Text(verdictLabel(verdictFor(downloadMbps)), style = MaterialTheme.typography.titleLarge)
+        ui.cutShort?.let { Banner(stringResource(R.string.speed_cut_short) + " " + tryAgain(it.retryAfterSeconds), Tone.WARNING) }
+        SizeRow(R.string.speed_download, ui.downloadSizes)
+        SizeRow(R.string.speed_upload, ui.uploadSizes)
+        val muted = TuneupTheme.colors.muted
+        ui.link?.let { link ->
+            val name: Int = if (link.kind == LinkKind.WIFI) R.string.speed_link_wifi else R.string.speed_link_ethernet
+            Text(stringResource(name, link.mbps), style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+        if (ui.backend == SpeedTestBackendId.MLAB) {
+            Text(stringResource(R.string.speed_mlab_note), style = MaterialTheme.typography.bodySmall, color = muted)
+        }
+    }
+}
+
+/** The top speed reached with each request size; nothing for a service that has no sizes. */
+@Composable
+private fun SizeRow(direction: Int, sizes: List<SizeRate>) {
+    if (sizes.isEmpty()) return
+    val name: String = stringResource(direction)
+    Row(horizontalArrangement = Arrangement.spacedBy(40.vp)) {
+        sizes.forEach { size ->
+            Stat(stringResource(R.string.speed_value, size.mbps), stringResource(R.string.speed_size_label, name, size.bytes / 1_000_000))
+        }
+    }
+}
+
+@Composable
+private fun FastComInfo() {
+    val context = LocalContext.current
+    val version: String? = remember(context) { WebView.getCurrentWebViewPackage()?.versionName }
+    Column(verticalArrangement = Arrangement.spacedBy(8.vp)) {
+        Text(stringResource(R.string.speed_fast_info), style = MaterialTheme.typography.titleLarge)
+        Text(stringResource(R.string.speed_fast_browser_note), style = MaterialTheme.typography.bodyMedium)
+        version?.let {
+            Text(stringResource(R.string.speed_fast_webview, it), style = MaterialTheme.typography.bodySmall, color = TuneupTheme.colors.muted)
+        }
+    }
+}
+
+@Composable
+private fun tryAgain(retryAfterSeconds: Long?): String {
+    val wait: Wait = waitFor(retryAfterSeconds) ?: return stringResource(R.string.speed_try_later)
+    val plural: Int = if (wait.unit == WaitUnit.MINUTES) R.plurals.speed_try_minutes else R.plurals.speed_try_hours
+    val amount: Int = wait.amount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    return pluralStringResource(plural, amount, amount)
 }
 
 /** Declining is the focused, safe choice. */
@@ -174,9 +234,6 @@ private fun errorMessage(error: SpeedTestError): String =
     when (error) {
         SpeedTestError.NoNetwork -> stringResource(R.string.speed_error_no_network)
         is SpeedTestError.Refused -> stringResource(R.string.speed_error_refused, error.status)
-        is SpeedTestError.RateLimited -> {
-            val seconds: Long? = error.retryAfterSeconds
-            if (seconds == null) stringResource(R.string.speed_error_rate_limited) else stringResource(R.string.speed_error_rate_limited_wait, seconds)
-        }
+        is SpeedTestError.RateLimited -> stringResource(R.string.speed_error_rate_limited) + " " + tryAgain(error.retryAfterSeconds)
         SpeedTestError.Interrupted -> stringResource(R.string.speed_error_interrupted)
     }

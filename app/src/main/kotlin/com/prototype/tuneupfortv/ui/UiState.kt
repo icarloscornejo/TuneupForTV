@@ -15,6 +15,8 @@ import com.prototype.tuneupfortv.safety.SwapPreview
 import com.prototype.tuneupfortv.safety.SwapStep
 import com.prototype.tuneupfortv.safety.SwapStepStatus
 import com.prototype.tuneupfortv.session.SessionState
+import com.prototype.tuneupfortv.speedtest.LinkInfo
+import com.prototype.tuneupfortv.speedtest.SizeRate
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
 import com.prototype.tuneupfortv.speedtest.SpeedTestError
 import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
@@ -54,6 +56,14 @@ data class SpeedTestUi(
     val consentSaveFailed: Boolean = false,
     /** fast.com's page is shown in place of the screen. */
     val webOpen: Boolean = false,
+    /** What to offer once fast.com's page closes, when it was opened as the first offer after a limit. */
+    val offerAfterFastCom: SpeedTestBackendId? = null,
+    val downloadSizes: List<SizeRate> = emptyList(),
+    val uploadSizes: List<SizeRate> = emptyList(),
+    /** The server cut the finished run short. */
+    val cutShort: SpeedTestError.RateLimited? = null,
+    /** The TV's network link when the run finished, when it can be known. */
+    val link: LinkInfo? = null,
 )
 
 /** Whether the list the user is in is Processes: a package page opened from Processes belongs to it. */

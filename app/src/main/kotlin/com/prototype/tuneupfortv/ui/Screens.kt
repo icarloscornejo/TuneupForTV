@@ -526,7 +526,7 @@ private fun DeviceStrip(connected: SessionState.Connected, runningApps: Int, act
 }
 
 @Composable
-private fun Stat(value: String?, label: String, skeletonWidth: Dp = 56.dp) {
+internal fun Stat(value: String?, label: String, skeletonWidth: Dp = 56.dp) {
     Column {
         // The value and its skeleton live in a box of the line's own height: nothing around it moves when the number arrives.
         Box(Modifier.height(28.dp), contentAlignment = Alignment.CenterStart) {

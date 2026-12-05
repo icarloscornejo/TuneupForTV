@@ -484,7 +484,7 @@
     <string name="speed_fast_subtitle">fast.com, on its own page</string>
     <string name="speed_fast_info">Opens the fast.com page, from Netflix. Its result is fast.com\'s, not measured by Tuneup.</string>
     <string name="speed_fast_open">Open fast.com</string>
-    <string name="speed_fast_header">fast.com measures this, Tuneup does not read it. Press Back to return.</string>
+    <string name="speed_fast_header">fast.com measures this, Tuneup does not read it. This result depends on your TV\'s browser and can read lower. Press Back to return.</string>
     <string name="speed_fast_error">fast.com could not be shown. Press Back to return.</string>
     <string name="speed_again">Test again</string>
     <string name="speed_try_with">Try with %1$s</string>
@@ -505,7 +505,22 @@
     <string name="speed_verdict_not_enough">Not enough for HD streaming.</string>
     <string name="speed_error_no_network">The test server could not be reached. Check the network of the TV.</string>
     <string name="speed_error_refused">The test server refused the test (status %1$d).</string>
-    <string name="speed_error_rate_limited">The test server is limiting requests. Try again later.</string>
-    <string name="speed_error_rate_limited_wait">The test server is limiting requests. Try again in %1$d seconds.</string>
+    <string name="speed_error_rate_limited">The test server is limiting requests.</string>
+    <string name="speed_cut_short">Test cut short: the server is limiting requests.</string>
+    <string name="speed_try_later">Try again later.</string>
+    <plurals name="speed_try_minutes">
+        <item quantity="one">Try again in %1$d minute.</item>
+        <item quantity="other">Try again in %1$d minutes.</item>
+    </plurals>
+    <plurals name="speed_try_hours">
+        <item quantity="one">Try again in %1$d hour.</item>
+        <item quantity="other">Try again in %1$d hours.</item>
+    </plurals>
+    <string name="speed_size_label">%1$s %2$d MB</string>
+    <string name="speed_link_wifi">This TV\'s Wi-Fi link: %1$d Mbps. Downloads cannot be much faster than the link.</string>
+    <string name="speed_link_ethernet">This TV\'s Ethernet link: %1$d Mbps. Downloads cannot be much faster than the link.</string>
+    <string name="speed_mlab_note">M-Lab uses one connection to its server, which can read well below what your line does with several.</string>
+    <string name="speed_fast_browser_note">This result depends on your TV\'s browser and can read lower.</string>
+    <string name="speed_fast_webview">TV browser (WebView) version %1$s</string>
     <string name="speed_error_interrupted">The connection was interrupted before the test could finish.</string>
 </resources>

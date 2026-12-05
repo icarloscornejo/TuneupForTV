@@ -31,6 +31,24 @@ class StringParityTest {
         assertEquals("Extra in Spanish", emptySet<String>(), spanish.keys - english.keys)
     }
 
+    /** Each plural's quantities, with the placeholders of each. */
+    private fun plurals(directory: String): Map<String, Map<String, List<String>>> =
+        Regex("""<plurals name="([^"]+)">(.*?)</plurals>""", RegexOption.DOT_MATCHES_ALL)
+            .findAll(File(resources, "$directory/strings.xml").readText())
+            .associate { plural ->
+                plural.groupValues[1] to Regex("""<item quantity="([^"]+)">(.*?)</item>""").findAll(plural.groupValues[2])
+                    .associate { item -> item.groupValues[1] to placeholder.findAll(item.groupValues[2]).map { it.value }.toList() }
+            }
+
+    @Test
+    fun pluralsMatchBetweenLanguages() {
+        val english = plurals("values")
+        assertTrue("the wait is written with plurals", english.isNotEmpty())
+        // Spanish may add "many", which English does not have; it must still hold the same placeholders.
+        val spanish = plurals("values-es").mapValues { (_, items) -> items - "many" }
+        assertEquals(english, spanish)
+    }
+
     @Test
     fun placeholdersMatchBetweenLanguages() {
         val english = load("values")

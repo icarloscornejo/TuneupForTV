@@ -6,6 +6,27 @@ All notable changes to this project are written here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The result of a speed test shows the top speed reached with each request size, download and upload, and the speed
+  of the TV's own Wi-Fi or Ethernet link when Android tells it.
+- The M-Lab and fast.com screens say why their figures can read lower than your line.
+
+### Changed
+
+- The Cloudflare test sends a fixed, short list of requests of growing sizes (1 to 50 MB) over 4 connections, instead
+  of repeating 25 MB requests over 6, so it asks for far less and moves less data.
+- fast.com is set to 8 parallel connections and a test of at least 15 seconds.
+- Two new permissions, granted at install: reading the network and Wi-Fi state, for the link speed.
+
+### Fixed
+
+- On a fast line Cloudflare answered that the request limit was reached and no test finished. If the limit still comes
+  in the middle of a test, what was measured is shown as "test cut short".
+- The wait after a limit is shown in minutes or hours instead of seconds.
+- When Cloudflare is limiting requests, fast.com is offered first and M-Lab after it, since M-Lab reads far below a
+  fast line.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

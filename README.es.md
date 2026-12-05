@@ -49,7 +49,14 @@ widgets y sin ajustes interminables: solo velocidad y sencillez.
 
 **Prueba de velocidad** mide descarga, subida, ping y jitter, y te dice para qué calidad de video alcanza la conexión.
 Funciona aunque Tuneup no haya podido conectarse al ADB del TV. Al correrla se conecta con `speed.cloudflare.com` y
-mueve datos de verdad, así que tenelo en cuenta si tu conexión tiene límite.
+mueve datos de verdad, así que tenelo en cuenta si tu conexión tiene límite: en una línea rápida una corrida mueve
+hasta unos 700 MB.
+
+Debajo del resultado aparece la velocidad máxima alcanzada con cada tamaño de solicitud y, cuando Android lo dice, la
+velocidad del enlace del propio TV. Un TV a menudo marca menos que tu plan por su lado de la línea: su Wi-Fi, un puerto
+Ethernet de 100 Mbps o su procesador. Cloudflare limita cuánto puede pedir una dirección; si pasa a media prueba ves lo
+medido, marcado como recortado, y cuánto esperar. En una línea rápida contá con una prueba completa por hora. Cuando no
+se pudo medir nada útil, ofrece primero fast.com, y M-Lab cuando volvés de ahí.
 
 Además de Cloudflare, que es el predeterminado, la prueba puede correr contra [M-Lab](https://www.measurementlab.net)
 (Measurement Lab): elegilo con **Servicio**, o aceptá la oferta cuando Cloudflare falla. M-Lab publica como datos
@@ -60,11 +67,17 @@ como toda conexión, tu dirección IP. Sobre tus derechos sobre esos datos, mir�
 [política de privacidad de M-Lab](https://www.measurementlab.net/privacy/) y el contacto que indica; para preguntas
 sobre la app, abrí un [issue en GitHub](https://github.com/icarloscornejo/TuneupForTV/issues).
 
+La prueba de M-Lab usa una sola conexión por diseño. Contra un servidor lejano eso marca bastante menos de lo que tu
+línea da con varias: en una computadora con una línea de 700 Mbps y un servidor a 80 ms marcó unos 280 Mbps, tanto con
+el código de esta app como con un cliente NDT7 aparte.
+
 La última opción es [fast.com](https://fast.com), la prueba de Netflix: elegila con **Servicio** o aceptá la oferta
 cuando M-Lab falla. Tuneup solo muestra su página dentro de la app: el resultado es de fast.com, no lo mide la app. Al
 abrirla se conecta con fast.com y con los servidores de Netflix que usa, y mueve datos de verdad. La página no puede
 navegar fuera de fast.com, sus cookies se rechazan y su almacenamiento se borra, y **Atrás** regresa a la prueba de
 velocidad. En un equipo sin WebView no aparece.
+Tuneup configura la página con 8 conexiones paralelas y una prueba de al menos 15 segundos. El resultado igual depende
+del navegador de tu TV (su WebView) y puede marcar menos que la misma página en una computadora.
 
 Todo cambio pregunta primero, dice qué va a hacer y queda escrito en un diario, así que un cambio a medias se encuentra
 y se muestra en el siguiente arranque.

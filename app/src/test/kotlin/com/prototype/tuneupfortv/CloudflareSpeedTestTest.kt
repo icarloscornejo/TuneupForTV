@@ -57,9 +57,12 @@ class CloudflareSpeedTestTest {
         latencySamples = 4,
         connectTimeoutMillis = 2000,
         readTimeoutMillis = 500,
-        downloadBytes = 200_000,
-        uploadBytes = 200_000,
+        downloadPlan = endless(200_000),
+        uploadPlan = endless(200_000),
     )
+
+    /** A plan too long to finish, so the phase runs to its time cap. */
+    private fun endless(bytes: Int): List<Int> = List(10_000) { bytes }
 
     private fun run(config: SpeedTestConfig): SpeedTestResult = runBlocking { CloudflareSpeedTest(config).run() }
 
@@ -82,13 +85,13 @@ class CloudflareSpeedTestTest {
         val result: SpeedTestResult = run(config)
 
         assertTrue("$result", result.downloadMbps > 0.5 && result.downloadMbps < 2000)
-        assertTrue("$result", result.uploadMbps > 0.5 && result.uploadMbps < 2000)
+        assertTrue("$result", result.uploadMbps!! > 0.5 && result.uploadMbps!! < 2000)
         assertEquals(config.streams, fake.maxConcurrentDownloads.get())
         assertEquals(config.streams, fake.maxConcurrentUploads.get())
         val firstDownload: Int = fake.requests.indexOfFirst { it.isDownload }
         val firstUpload: Int = fake.requests.indexOfFirst { it.isUpload }
         assertTrue("download before upload", firstDownload in 0 until firstUpload)
-        assertTrue(fake.requests.filter { it.isDownload }.all { it.downloadSize == config.downloadBytes })
+        assertTrue(fake.requests.filter { it.isDownload }.all { it.downloadSize == config.downloadPlan.first() })
         assertTrue(fake.requests.all { it.headers["user-agent"] == config.userAgent })
     }
 
@@ -100,9 +103,10 @@ class CloudflareSpeedTestTest {
         run(config)
 
         val uploads = fake.requests.filter { it.isUpload }
-        assertTrue(uploads.all { it.contentLength == config.uploadBytes.toLong() && "transfer-encoding" !in it.headers })
+        val uploadBytes: Long = config.uploadPlan.first().toLong()
+        assertTrue(uploads.all { it.contentLength == uploadBytes && "transfer-encoding" !in it.headers })
         assertTrue("no upload completed", fake.completedUploadSizes.isNotEmpty())
-        assertTrue(fake.completedUploadSizes.all { it == config.uploadBytes.toLong() })
+        assertTrue(fake.completedUploadSizes.all { it == uploadBytes })
     }
 
     private fun serveABurstThenSlowDownloads(): FakeSpeedServer {
@@ -122,7 +126,7 @@ class CloudflareSpeedTestTest {
     }
 
     private fun burstConfig(baseUrl: String): SpeedTestConfig =
-        quickConfig(baseUrl).copy(streams = 2, warmupMillis = 500, measureMillis = 1000, downloadBytes = 20_000_000)
+        quickConfig(baseUrl).copy(streams = 2, warmupMillis = 500, measureMillis = 1000, downloadPlan = endless(20_000_000))
 
     @Test
     fun theWarmupBurstIsNotCounted() {
@@ -324,7 +328,7 @@ class CloudflareSpeedTestTest {
             }
         }
 
-        cancelOnceReached(cancelConfig(fake.baseUrl).copy(streams = streams, downloadBytes = 2_000_000), inPhase)
+        cancelOnceReached(cancelConfig(fake.baseUrl).copy(streams = streams, downloadPlan = endless(2_000_000)), inPhase)
 
         awaitCount(streams, fake.closedByClient, 8000)
     }
@@ -348,7 +352,7 @@ class CloudflareSpeedTestTest {
             }
         }
 
-        cancelOnceReached(cancelConfig(fake.baseUrl).copy(streams = streams, uploadBytes = uploadBytes), inPhase)
+        cancelOnceReached(cancelConfig(fake.baseUrl).copy(streams = streams, uploadPlan = endless(uploadBytes)), inPhase)
         // A close cannot be seen behind unread data, so the server drains only now.
         startReading.countDown()
 
@@ -408,7 +412,7 @@ class CloudflareSpeedTestTest {
 
     // Failures
 
-    private fun errorOfAnUploadAnsweredUnread(status: Int, extraHeaders: Map<String, String> = emptyMap()): SpeedTestError {
+    private fun configWithUploadsAnsweredUnread(status: Int, extraHeaders: Map<String, String> = emptyMap()): SpeedTestConfig {
         val fake = serve {
             if (request.isUpload) {
                 sendHead(status, 0, extraHeaders)
@@ -417,17 +421,20 @@ class CloudflareSpeedTestTest {
                 answerNormally()
             }
         }
-        return errorOf(quickConfig(fake.baseUrl).copy(uploadBytes = 10_000_000))
+        return quickConfig(fake.baseUrl).copy(uploadPlan = endless(10_000_000))
     }
 
     @Test
     fun rateLimitingAnUploadBeforeReadingItsBodyIsReported() {
-        assertEquals(SpeedTestError.RateLimited(17), errorOfAnUploadAnsweredUnread(429, mapOf("Retry-After" to "17")))
+        val result: SpeedTestResult = run(configWithUploadsAnsweredUnread(429, mapOf("Retry-After" to "17")))
+
+        assertNull(result.uploadMbps)
+        assertEquals(SpeedTestError.RateLimited(17), result.cutShort)
     }
 
     @Test
     fun refusingAnUploadBeforeReadingItsBodyIsReported() {
-        assertEquals(SpeedTestError.Refused(403), errorOfAnUploadAnsweredUnread(403))
+        assertEquals(SpeedTestError.Refused(403), errorOf(configWithUploadsAnsweredUnread(403)))
     }
 
     @Test
@@ -445,7 +452,7 @@ class CloudflareSpeedTestTest {
                 park(CountDownLatch(1))
             }
         }
-        val config = quickConfig(fake.baseUrl).copy(warmupMillis = 200, measureMillis = 1500, uploadBytes = 64_000_000)
+        val config = quickConfig(fake.baseUrl).copy(warmupMillis = 200, measureMillis = 1500, uploadPlan = endless(64_000_000))
 
         assertEquals(SpeedTestError.Interrupted, errorOf(config))
     }
@@ -562,7 +569,7 @@ class CloudflareSpeedTestTest {
             }
         }
 
-        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(fake.baseUrl).copy(uploadBytes = 4_000_000)))
+        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(fake.baseUrl).copy(uploadPlan = endless(4_000_000))))
     }
 
     @Test

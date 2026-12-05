@@ -6,9 +6,11 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancelAndJoin
@@ -17,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val BUFFER_BYTES = 64 * 1024
 private const val MAX_CONSECUTIVE_FAILURES = 3
@@ -31,10 +34,25 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
         onProgress(SpeedTestProgress.Started(SpeedTestPhase.LATENCY))
         val latencies: List<Double> = measureLatencies(onProgress)
         onProgress(SpeedTestProgress.Started(SpeedTestPhase.DOWNLOAD))
-        val downloadMbps: Double = measureThroughput(::download) { onProgress(SpeedTestProgress.Download(it)) }
-        onProgress(SpeedTestProgress.Started(SpeedTestPhase.UPLOAD))
-        val uploadMbps: Double = measureThroughput(::upload) { onProgress(SpeedTestProgress.Upload(it)) }
-        SpeedTestResult(median(latencies), jitter(latencies), downloadMbps, uploadMbps)
+        val download: Phase = measureThroughput(config.downloadPlan, ::download, ratedByAnswers = false) { onProgress(SpeedTestProgress.Download(it)) }
+        // Only a limit leaves a phase without a rate.
+        val downloadMbps: Double = download.mbps ?: throw SpeedTestException(download.limit!!)
+        // A server that is limiting the download would refuse the upload too.
+        val upload: Phase? = if (download.limit != null) {
+            null
+        } else {
+            onProgress(SpeedTestProgress.Started(SpeedTestPhase.UPLOAD))
+            measureThroughput(config.uploadPlan, ::upload, ratedByAnswers = true) { onProgress(SpeedTestProgress.Upload(it)) }
+        }
+        SpeedTestResult(
+            median(latencies),
+            jitter(latencies),
+            downloadMbps,
+            upload?.mbps,
+            download.sizes,
+            upload?.sizes.orEmpty(),
+            download.limit ?: upload?.limit,
+        )
     }
 
     private fun median(values: List<Double>): Double {
@@ -72,15 +90,93 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
     /** Bytes transferred as of one instant. */
     private class Mark(val bytes: Long, val nanos: Long)
 
+    /** [mbps] is null only when [limit] cut the phase before it had measured enough. */
+    private class Phase(val mbps: Double?, val sizes: List<SizeRate>, val limit: SpeedTestError.RateLimited?)
+
+    /** What the requests of one size moved, finished or not. */
+    private inner class SizeMeter {
+        private var bytes = 0L
+        private var startNanos = 0L
+        private var lastNanos = 0L
+        private var top = 0.0
+        private var answeredBytes = 0L
+        private var answeredNanos = 0L
+
+        /**
+         * A whole upload request the server has answered. Written bytes only reached a buffer, so they can read far
+         * above the line; an answered request cannot.
+         */
+        @Synchronized
+        fun answered(count: Int) {
+            answeredBytes += count
+            answeredNanos = System.nanoTime()
+        }
+
+        @Synchronized
+        fun begin() {
+            if (startNanos == 0L) startNanos = System.nanoTime()
+        }
+
+        @Synchronized
+        fun add(count: Int) {
+            bytes += count
+            lastNanos = System.nanoTime()
+            if (lastNanos - startNanos >= config.minPeakMillis * 1_000_000) top = maxOf(top, mbps(bytes, lastNanos - startNanos))
+        }
+
+        /**
+         * What was answered, if anything; else the top running rate, or the average of a size that never moved long
+         * enough to have one.
+         */
+        @Synchronized
+        fun rate(): Double? = when {
+            answeredBytes > 0 -> mbps(answeredBytes, answeredNanos - startNanos)
+            bytes == 0L -> null
+            top > 0 -> top
+            else -> mbps(bytes, maxOf(lastNanos - startNanos, 1))
+        }
+    }
+
     private suspend fun measureThroughput(
-        transfer: suspend (AtomicLong) -> Unit,
+        plan: List<Int>,
+        transfer: suspend (size: Int, onBytes: (Int) -> Unit) -> Unit,
+        /** Whether a size is rated by the requests the server answered: an upload is. */
+        ratedByAnswers: Boolean,
         onRate: (Double) -> Unit,
-    ): Double = coroutineScope {
+    ): Phase = coroutineScope {
         val transferredBytes = AtomicLong()
         val phaseStart = Mark(0, System.nanoTime())
         val warmupEnd = AtomicReference<Mark?>()
+        val meters: Map<Int, SizeMeter> = plan.distinct().associateWith { SizeMeter() }
+        val nextRequest = AtomicInteger()
+        val limit = AtomicReference<SpeedTestError.RateLimited?>()
+        // Completed when the plan runs out or the server starts limiting, either of which ends the phase early.
+        val over = CompletableDeferred<Unit>()
         val streams = List(config.streams) {
-            launch { repeatTransfer { transfer(transferredBytes) } }
+            launch {
+                try {
+                    while (true) {
+                        // The first stream left without a request ends the phase, before the others taper off.
+                        val size: Int = plan.getOrNull(nextRequest.getAndIncrement()) ?: break
+                        val meter: SizeMeter = meters.getValue(size)
+                        meter.begin()
+                        retrying {
+                            transfer(size) { count ->
+                                transferredBytes.addAndGet(count.toLong())
+                                meter.add(count)
+                            }
+                        }
+                        if (ratedByAnswers) meter.answered(size)
+                    }
+                } catch (failure: SpeedTestException) {
+                    limit.set(failure.error as? SpeedTestError.RateLimited ?: throw failure)
+                }
+                over.complete(Unit)
+            }
+        }
+        val warmup = launch {
+            delay(config.warmupMillis)
+            warmupEnd.set(Mark(transferredBytes.get(), System.nanoTime()))
         }
         val reporter = launch {
             while (true) {
@@ -92,34 +188,43 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
                 onRate(mbps(transferredBytes.get() - since.bytes, nowNanos - since.nanos))
             }
         }
-        delay(config.warmupMillis)
-        val startBytes: Long = transferredBytes.get()
-        val startNanos: Long = System.nanoTime()
-        warmupEnd.set(Mark(startBytes, startNanos))
         // A blocked upload write never times out, so a stall of every stream only shows as a counter that stopped.
         val stallWindowMillis: Long = minOf(config.readTimeoutMillis.toLong(), config.measureMillis)
-        delay(config.measureMillis - stallWindowMillis)
-        val bytesBeforeStallWindow: Long = transferredBytes.get()
-        delay(stallWindowMillis)
+        var endedEarly: Boolean = withTimeoutOrNull(config.warmupMillis + config.measureMillis - stallWindowMillis) { over.await() } != null
+        var stalled = false
+        if (!endedEarly) {
+            val bytesBeforeStallWindow: Long = transferredBytes.get()
+            endedEarly = withTimeoutOrNull(stallWindowMillis) { over.await() } != null
+            stalled = !endedEarly && transferredBytes.get() == bytesBeforeStallWindow
+        }
         val endBytes: Long = transferredBytes.get()
-        val elapsedNanos: Long = System.nanoTime() - startNanos
+        val endNanos: Long = System.nanoTime()
         streams.forEach { it.cancel() }
+        warmup.cancel()
         // Joined so that no rate of this phase arrives once the next one has started.
         reporter.cancelAndJoin()
-        if (endBytes == bytesBeforeStallWindow) throw SpeedTestException(SpeedTestError.Interrupted)
-        mbps(endBytes - startBytes, elapsedNanos)
+        if (stalled) throw SpeedTestException(SpeedTestError.Interrupted)
+        val limited: SpeedTestError.RateLimited? = limit.get()
+        val usable: Boolean = limited == null ||
+            (endBytes > 0 && endNanos - phaseStart.nanos >= config.minPartialMillis * 1_000_000)
+        val since: Mark = warmupEnd.get()?.takeIf { endNanos - it.nanos >= config.minWindowMillis * 1_000_000 } ?: phaseStart
+        Phase(
+            if (usable) mbps(endBytes - since.bytes, endNanos - since.nanos) else null,
+            meters.mapNotNull { (size, meter) -> meter.rate()?.let { SizeRate(size, it) } },
+            limited,
+        )
     }
 
     // bits per nanosecond is Gbps, hence the factor to Mbps.
     private fun mbps(bytes: Long, nanos: Long): Double = bytes * 8.0 * 1000 / nanos
 
-    /** One stream: back to back requests until the phase cancels it. */
-    private suspend fun repeatTransfer(transfer: suspend () -> Unit) {
+    /** One request of the plan, sent again if the connection fails it. */
+    private suspend fun retrying(transfer: suspend () -> Unit) {
         var consecutiveFailures = 0
         while (true) {
             try {
                 transfer()
-                consecutiveFailures = 0
+                return
             } catch (failure: SocketTimeoutException) {
                 // A stall already cost a whole read timeout; retrying would report a silently low number.
                 throw SpeedTestException(SpeedTestError.Interrupted, failure)
@@ -131,20 +236,20 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
         }
     }
 
-    private suspend fun download(transferredBytes: AtomicLong) {
-        request("/__down?bytes=${config.downloadBytes}") { connection, isActive ->
+    private suspend fun download(size: Int, onBytes: (Int) -> Unit) {
+        request("/__down?bytes=$size") { connection, isActive ->
             checkStatus(connection)
-            drain(connection, isActive) { transferredBytes.addAndGet(it.toLong()) }
+            drain(connection, isActive, onBytes)
         }
     }
 
-    private suspend fun upload(transferredBytes: AtomicLong) {
+    private suspend fun upload(size: Int, onBytes: (Int) -> Unit) {
         request("/__up") { connection, isActive ->
             connection.requestMethod = "POST"
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/octet-stream")
             // Without a fixed length the whole body would be buffered and counted before it is sent.
-            connection.setFixedLengthStreamingMode(config.uploadBytes)
+            connection.setFixedLengthStreamingMode(size)
             // A server that refuses can then answer before the body; otherwise its answer is lost to a reset.
             connection.setRequestProperty("Expect", "100-continue")
             val buffer = ByteArray(BUFFER_BYTES)
@@ -156,13 +261,13 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
                 checkStatus(connection)
                 throw failure
             }
-            var remaining: Int = config.uploadBytes
+            var remaining: Int = size
             while (remaining > 0) {
                 // Not closed on cancel: closing a short body throws, and disconnect() already handles it.
                 if (!isActive()) return@request
                 val count: Int = minOf(remaining, buffer.size)
                 output.write(buffer, 0, count)
-                transferredBytes.addAndGet(count.toLong())
+                onBytes(count)
                 remaining -= count
             }
             output.close()

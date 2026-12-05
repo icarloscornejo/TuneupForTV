@@ -5,6 +5,9 @@ import com.prototype.tuneupfortv.adb.FakeAdbClient
 import com.prototype.tuneupfortv.device.DeviceFailure
 import com.prototype.tuneupfortv.session.DeviceSession
 import com.prototype.tuneupfortv.session.SessionState
+import com.prototype.tuneupfortv.speedtest.LinkInfo
+import com.prototype.tuneupfortv.speedtest.LinkKind
+import com.prototype.tuneupfortv.speedtest.SizeRate
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackend
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId.CLOUDFLARE
@@ -115,6 +118,7 @@ class SpeedTestViewModelTest {
         settings: SettingsStorage = MemorySettings(),
         ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         fastComAvailable: Boolean = false,
+        link: LinkInfo? = null,
     ): AppViewModel =
         AppViewModel(
             settingsStorage = settings,
@@ -133,7 +137,33 @@ class SpeedTestViewModelTest {
             ioDispatcher = ioDispatcher,
             speedTestBackends = listOf(cloudflare, mlab),
             fastComAvailable = fastComAvailable,
+            linkInfo = { link },
         )
+
+    @Test
+    fun aCutShortResultIsFinishedWithNoOfferAndShowsTheLink() {
+        val link = LinkInfo(LinkKind.ETHERNET, 100)
+        val viewModel = viewModel(link = link)
+        viewModel.open(Screen.SPEED_TEST)
+        viewModel.startSpeedTest(CLOUDFLARE)
+        val partial = result.copy(
+            uploadMbps = null,
+            downloadSizes = listOf(SizeRate(1_000_000, 70.0)),
+            cutShort = SpeedTestError.RateLimited(3600),
+        )
+
+        cloudflare.runs.single().onProgress(SpeedTestProgress.Upload(9.0))
+        cloudflare.runs.single().outcome.complete(partial)
+
+        val ui = viewModel.speedTest
+        assertTrue("$ui", ui.finished && !ui.running)
+        assertNull(ui.error)
+        assertNull(ui.offer)
+        assertNull(ui.uploadMbps)
+        assertEquals(partial.cutShort, ui.cutShort)
+        assertEquals(partial.downloadSizes, ui.downloadSizes)
+        assertEquals(link, ui.link)
+    }
 
     private fun eventually(description: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000
@@ -565,6 +595,39 @@ class SpeedTestViewModelTest {
 
         viewModel.startSpeedTest(FAST)
         assertTrue(viewModel.speedTest.webOpen)
+    }
+
+    @Test
+    fun aRateLimitedCloudflareOffersFastComFirstAndMlabAfterIt() {
+        val viewModel = withFastCom(MemorySettings().apply { save(accepted) })
+        viewModel.startSpeedTest(CLOUDFLARE)
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.RateLimited(3600)))
+        assertEquals(FAST, viewModel.speedTest.offer)
+
+        viewModel.startSpeedTest(FAST)
+        assertTrue(viewModel.speedTest.webOpen)
+        viewModel.onBack()
+
+        assertEquals(MLAB, viewModel.speedTest.offer)
+        assertTrue("not started by itself", mlab.runs.isEmpty())
+    }
+
+    @Test
+    fun aRateLimitedCloudflareWithoutAWebViewOffersMlab() {
+        val viewModel = running()
+
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.RateLimited(null)))
+
+        assertEquals(MLAB, viewModel.speedTest.offer)
+    }
+
+    @Test
+    fun fastComPickedByHandOffersNothingOnTheWayBack() {
+        val viewModel = fastComOpen()
+
+        viewModel.onBack()
+
+        assertNull(viewModel.speedTest.offer)
     }
 
     @Test

@@ -49,7 +49,13 @@ endless settings: only speed and simplicity.
 
 **Speed test** measures download, upload, ping and jitter and says what the connection is enough to stream. It works
 even when Tuneup could not connect to the TV's ADB. Running it contacts `speed.cloudflare.com` and moves real data, so
-mind that on a metered connection.
+mind that on a metered connection: a run on a fast line moves up to about 700 MB.
+
+Under the result you get the top speed reached with each request size and, when Android tells it, the speed of the TV's
+own link. A TV often reads below your plan because of its side of the line: its Wi-Fi, a 100 Mbps Ethernet port or its
+processor. Cloudflare limits how much one address may ask for; if that happens mid-test you see what was measured,
+marked as cut short, and how long to wait. On a fast line expect about one full test an hour. When nothing usable
+could be measured, fast.com is offered first, and M-Lab when you come back from it.
 
 Besides Cloudflare, which is the default, the test can run against [M-Lab](https://www.measurementlab.net) (Measurement
 Lab): pick it with **Service**, or take the offer when Cloudflare fails. M-Lab publishes the results of every test as
@@ -59,11 +65,17 @@ exchanges test data with it, sending the app's name and, as any connection does,
 over that data, see [M-Lab's privacy policy](https://www.measurementlab.net/privacy/) and the contact it gives; for
 questions about the app, open a [GitHub issue](https://github.com/icarloscornejo/TuneupForTV/issues).
 
+M-Lab's test uses a single connection by design. To a distant server that reads well below what your line does with
+several connections: on a computer with a 700 Mbps line and a server 80 ms away, it read about 280 Mbps, both from this
+app's code and from a separate NDT7 client.
+
 The last option is [fast.com](https://fast.com), Netflix's test, picked with **Service** or offered when M-Lab fails.
 Tuneup only shows its page inside the app: the result is fast.com's, not measured by the app. Opening it contacts
 fast.com and the Netflix servers it uses, and moves real data. The page cannot navigate away from fast.com, its cookies
 are refused and its storage is wiped, and **Back** returns to the speed test. It is not listed on a device without a
 WebView.
+Tuneup sets the page to 8 parallel connections and a test of at least 15 seconds. The result still depends on your TV's
+browser (its WebView) and can read lower than the same page on a computer.
 
 Every change asks first, says what it will do, and is written to a journal, so a half-done change is found and shown
 at the next start.

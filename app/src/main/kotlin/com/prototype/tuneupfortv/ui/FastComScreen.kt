@@ -37,6 +37,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.prototype.tuneupfortv.R
+import com.prototype.tuneupfortv.speedtest.FAST_COM_SETTINGS_SCRIPT
 import com.prototype.tuneupfortv.speedtest.FAST_COM_URL
 import com.prototype.tuneupfortv.speedtest.isFastComUrl
 
@@ -77,6 +78,7 @@ private class FastComPage(context: Context) {
         private set
     private var rendererGone: Boolean = false
     private var closed: Boolean = false
+    private var tuned: Boolean = false
 
     /** Null when the device cannot make one, for instance while its WebView is being updated. */
     val webView: WebView? = try {
@@ -130,6 +132,15 @@ private class FastComPage(context: Context) {
             if (url != "about:blank" && !isFastComUrl(url)) {
                 view.stopLoading()
                 failed = true
+            }
+        }
+
+        // Once per visit: the settings can only be stored from the page itself, which then has to load again with them.
+        override fun onPageFinished(view: WebView, url: String) {
+            if (tuned || closed || failed || !isFastComUrl(url)) return
+            tuned = true
+            view.evaluateJavascript(FAST_COM_SETTINGS_SCRIPT) {
+                if (!closed && !rendererGone) view.reload()
             }
         }
 

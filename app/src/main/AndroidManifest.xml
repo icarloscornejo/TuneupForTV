@@ -15,6 +15,12 @@
          download the latest LightLauncher release from GitHub. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Only to show, after a speed test, the speed of the TV's own link. Granted at install, no prompt. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Some TVs only have Ethernet. -->
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
     <!-- Settings' "Check for updates" installs a newer Tuneup downloaded from GitHub through a PackageInstaller session.
          The owner confirms on screen, and Android only installs it over this app if it has the same signature. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

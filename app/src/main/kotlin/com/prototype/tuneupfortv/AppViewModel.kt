@@ -23,6 +23,7 @@ import com.prototype.tuneupfortv.safety.SwapRefusal
 import com.prototype.tuneupfortv.safety.SwapStepStatus
 import com.prototype.tuneupfortv.session.DeviceSession
 import com.prototype.tuneupfortv.session.SessionState
+import com.prototype.tuneupfortv.speedtest.LinkInfo
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackend
 import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
 import com.prototype.tuneupfortv.speedtest.SpeedTestError
@@ -124,6 +125,8 @@ class AppViewModel(
     private val speedTestBackends: List<SpeedTestBackend> = emptyList(),
     /** Whether the device can show a web page. fast.com is a page, not one of the [speedTestBackends]. */
     fastComAvailable: Boolean = false,
+    /** The TV's own network link, or null when it cannot be known. */
+    private val linkInfo: () -> LinkInfo? = { null },
 ) : ViewModel(), AppActions {
     private val localState: MutableStateFlow<LocalState> =
         MutableStateFlow(LocalState(settingsStorage.load(), update = UpdateUi(installedVersion = installedVersionName, installedCode = installedVersionCode)))
@@ -294,7 +297,12 @@ class AppViewModel(
     override fun startSpeedTest(backend: SpeedTestBackendId) {
         if (backend == SpeedTestBackendId.FAST && backend in speedTestChoices) {
             localState.update { local ->
-                if (local.speedTest.running) local else local.copy(speedTest = local.speedTest.fresh(backend).copy(webOpen = true))
+                if (local.speedTest.running) {
+                    local
+                } else {
+                    val next: SpeedTestBackendId? = local.speedTest.offerAfterFastCom
+                    local.copy(speedTest = local.speedTest.fresh(backend).copy(webOpen = true, offerAfterFastCom = next))
+                }
             }
             return
         }
@@ -314,8 +322,13 @@ class AppViewModel(
         speedTestJob = viewModelScope.launch {
             try {
                 val result: SpeedTestResult = chosen.run { progress -> updateSpeedTest(runId) { it.with(progress) } }
+                val link: LinkInfo? = withContext(ioDispatcher) { linkInfo() }
                 updateSpeedTest(runId) {
                     it.copy(
+                        link = link,
+                        downloadSizes = result.downloadSizes,
+                        uploadSizes = result.uploadSizes,
+                        cutShort = result.cutShort,
                         running = false,
                         finished = true,
                         phase = null,
@@ -342,7 +355,11 @@ class AppViewModel(
     }
 
     override fun closeFastCom() = localState.update { local ->
-        if (local.speedTest.webOpen) local.copy(speedTest = local.speedTest.fresh(SpeedTestBackendId.FAST)) else local
+        if (local.speedTest.webOpen) {
+            local.copy(speedTest = local.speedTest.fresh(SpeedTestBackendId.FAST).copy(offer = local.speedTest.offerAfterFastCom))
+        } else {
+            local
+        }
     }
 
     override fun answerMlabConsent(accepted: Boolean) {
@@ -404,7 +421,19 @@ class AppViewModel(
         localState.update { if (it.speedTest.runId == runId) it.copy(speedTest = transform(it.speedTest)) else it }
 
     private fun failSpeedTest(runId: Int, error: SpeedTestError) =
-        updateSpeedTest(runId) { it.copy(running = false, phase = null, error = error, offer = nextBackend(it.backend, speedTestChoices)) }
+        updateSpeedTest(runId) {
+            // M-Lab uses one connection and reads far below a fast line, so a limited Cloudflare offers fast.com first.
+            val fastComFirst: Boolean = it.backend == SpeedTestBackendId.CLOUDFLARE &&
+                error is SpeedTestError.RateLimited && SpeedTestBackendId.FAST in speedTestChoices
+            val next: SpeedTestBackendId? = nextBackend(it.backend, speedTestChoices)
+            it.copy(
+                running = false,
+                phase = null,
+                error = error,
+                offer = if (fastComFirst) SpeedTestBackendId.FAST else next,
+                offerAfterFastCom = next.takeIf { fastComFirst && next != SpeedTestBackendId.FAST },
+            )
+        }
 
     private fun SpeedTestUi.with(progress: SpeedTestProgress): SpeedTestUi =
         when (progress) {
