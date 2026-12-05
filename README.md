@@ -47,6 +47,10 @@ endless settings: only speed and simplicity.
   </tr>
 </table>
 
+**Speed test** measures download, upload, ping and jitter and says what the connection is enough to stream. It works
+even when Tuneup could not connect to the TV's ADB. Running it contacts `speed.cloudflare.com` and moves real data, so
+mind that on a metered connection.
+
 Every change asks first, says what it will do, and is written to a journal, so a half-done change is found and shown
 at the next start.
 

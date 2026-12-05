@@ -467,4 +467,33 @@
     <string name="launcher_scope_another_stock">Another stock launcher is active (%1$s) and would win over LightLauncher.</string>
     <string name="launcher_scope_screensaver">The current screensaver cannot be saved to be undone.</string>
     <string name="launcher_scope_home_remover">This TV uninstalls added launchers every time it restarts (%1$s), so LightLauncher would be lost.</string>
+    <string name="speed_title">Speed test</string>
+    <string name="home_fact_speed">Download, upload and ping</string>
+    <string name="speed_subtitle">Measured against %1$s</string>
+    <string name="speed_backend_cloudflare" translatable="false">Cloudflare</string>
+    <string name="speed_backend_mlab" translatable="false">M-Lab</string>
+    <string name="speed_backend_fast" translatable="false">fast.com</string>
+    <string name="speed_download">Download</string>
+    <string name="speed_upload">Upload</string>
+    <string name="speed_ping">Ping</string>
+    <string name="speed_jitter">Jitter</string>
+    <string name="speed_value">%1$.1f</string>
+    <string name="speed_mbps">Mbps</string>
+    <string name="speed_ms">ms</string>
+    <string name="speed_start">Start</string>
+    <string name="speed_again">Test again</string>
+    <string name="speed_try_with">Try with %1$s</string>
+    <string name="speed_phase_starting">Starting…</string>
+    <string name="speed_phase_latency">Measuring ping…</string>
+    <string name="speed_phase_download">Measuring download…</string>
+    <string name="speed_phase_upload">Measuring upload…</string>
+    <string name="speed_verdict_4k">Good enough for 4K streaming.</string>
+    <string name="speed_verdict_1080p">Good enough for 1080p streaming.</string>
+    <string name="speed_verdict_720p">Good enough for 720p streaming.</string>
+    <string name="speed_verdict_not_enough">Not enough for HD streaming.</string>
+    <string name="speed_error_no_network">The test server could not be reached. Check the network of the TV.</string>
+    <string name="speed_error_refused">The test server refused the test (status %1$d).</string>
+    <string name="speed_error_rate_limited">The test server is limiting requests. Try again later.</string>
+    <string name="speed_error_rate_limited_wait">The test server is limiting requests. Try again in %1$d seconds.</string>
+    <string name="speed_error_interrupted">The connection was interrupted before the test could finish.</string>
 </resources>

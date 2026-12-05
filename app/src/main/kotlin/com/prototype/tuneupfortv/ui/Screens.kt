@@ -104,8 +104,10 @@ import kotlinx.coroutines.delay
 fun TuneupApp(state: AppUiState, actions: AppActions) {
     val noticeAccepted = state.settings.noticeAccepted
     val connected = state.connected
+    // The speed test needs no connection, so it also shows over the intro screens.
+    val onSpeedTest = noticeAccepted && state.screen == Screen.SPEED_TEST
     // Back goes up inside the app; at Home, or while the intro is showing, it leaves the app.
-    BackHandler(enabled = noticeAccepted && connected != null && (state.action != ActionUi.None || state.backStack.size > 1)) { actions.onBack() }
+    BackHandler(enabled = onSpeedTest || (noticeAccepted && connected != null && (state.action != ActionUi.None || state.backStack.size > 1))) { actions.onBack() }
 
     // The lists keep their scroll position while an action screen is shown over them, and when the user comes back.
     val packagesListState = rememberLazyListState()
@@ -146,6 +148,7 @@ fun TuneupApp(state: AppUiState, actions: AppActions) {
             Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp)) {
                 when {
                     !noticeAccepted -> NoticeScreen(onAccept = actions::acceptNotice)
+                    onSpeedTest -> SpeedTestScreen(state.speedTest, actions)
                     connected == null -> IntroScreen(state.session, actions)
                     state.action != ActionUi.None -> ActionOverlay(state, connected, actions)
                     else -> when (state.screen) {
@@ -156,6 +159,7 @@ fun TuneupApp(state: AppUiState, actions: AppActions) {
                         Screen.HEALTH -> HealthScreen(connected, actions)
                         Screen.DEBLOAT -> DebloatScreen(state, connected, actions)
                         Screen.SETTINGS -> SettingsScreen(state, connected, actions)
+                        Screen.SPEED_TEST -> SpeedTestScreen(state.speedTest, actions)
                     }
                 }
             }
@@ -250,7 +254,7 @@ private fun IntroScreen(session: SessionState, actions: AppActions) {
         SessionState.Idle -> SplashScreen(stringResource(R.string.loading), hint = null)
         is SessionState.Connected -> Unit
         // The first connection can sit here until the user answers the prompt on the device.
-        is SessionState.Connecting -> ConnectingScreen(session.keyAccepted)
+        is SessionState.Connecting -> ConnectingScreen(session.keyAccepted, actions)
         SessionState.NeedsAuthorization -> CenterScreen(Tone.INFO, "↗", stringResource(R.string.auth_title), kicker = stringResource(R.string.kicker_auth)) {
             Text(stringResource(R.string.auth_body), style = MaterialTheme.typography.bodyLarge, color = palette.muted)
             IntroActions(actions)
@@ -268,7 +272,7 @@ private fun IntroScreen(session: SessionState, actions: AppActions) {
  * and only a restart clears it). The connection keeps waiting underneath: a prompt that shows up late still works.
  */
 @Composable
-private fun ConnectingScreen(keyAccepted: Boolean) {
+private fun ConnectingScreen(keyAccepted: Boolean, actions: AppActions) {
     val focused = LocalWindowInfo.current.isWindowFocused
     var promptMissing by remember { mutableStateOf(false) }
     LaunchedEffect(focused, keyAccepted) {
@@ -282,6 +286,8 @@ private fun ConnectingScreen(keyAccepted: Boolean) {
         keyAccepted -> SplashScreen(stringResource(R.string.loading), hint = null)
         promptMissing -> CenterScreen(Tone.WARNING, "!", stringResource(R.string.prompt_missing_title), kicker = stringResource(R.string.kicker_auth)) {
             Text(stringResource(R.string.prompt_missing_body), style = MaterialTheme.typography.bodyLarge, color = TuneupTheme.colors.muted)
+            Spacer(Modifier.height(32.vp))
+            SpeedTestButton(actions, requestInitialFocus = true)
         }
         else -> SplashScreen(stringResource(R.string.connecting), hint = stringResource(R.string.connecting_hint))
     }
@@ -332,7 +338,15 @@ private fun SplashScreen(status: String, hint: String?) {
 @Composable
 private fun IntroActions(actions: AppActions) {
     Spacer(Modifier.height(32.vp))
-    FocusButton(stringResource(R.string.retry), onClick = actions::retry, requestInitialFocus = true, style = ButtonStyle.PRIMARY)
+    Row(horizontalArrangement = Arrangement.spacedBy(24.vp)) {
+        FocusButton(stringResource(R.string.retry), onClick = actions::retry, requestInitialFocus = true, style = ButtonStyle.PRIMARY)
+        SpeedTestButton(actions)
+    }
+}
+
+@Composable
+private fun SpeedTestButton(actions: AppActions, requestInitialFocus: Boolean = false) {
+    FocusButton(stringResource(R.string.speed_title), onClick = { actions.open(Screen.SPEED_TEST) }, requestInitialFocus = requestInitialFocus, icon = Glyphs.Gauge)
 }
 
 @Composable
@@ -392,6 +406,7 @@ private fun HomeScreen(state: AppUiState, connected: SessionState.Connected, act
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
                 HomeCard(R.string.packages, packagesFact, Glyphs.Packages, primary = true, onClick = { actions.open(Screen.PACKAGES) }, requestInitialFocus = true, modifier = Modifier.weight(1f))
                 HomeCard(R.string.processes, processesFact, Glyphs.Processes, primary = false, onClick = { actions.open(Screen.PROCESSES) }, modifier = Modifier.weight(1f))
+                HomeCard(R.string.speed_title, stringResource(R.string.home_fact_speed), Glyphs.Gauge, primary = false, onClick = { actions.open(Screen.SPEED_TEST) }, modifier = Modifier.weight(1f))
             }
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
                 HomeCard(R.string.health_title, healthFact, Glyphs.Health, primary = false, onClick = { actions.open(Screen.HEALTH) }, modifier = Modifier.weight(1f))

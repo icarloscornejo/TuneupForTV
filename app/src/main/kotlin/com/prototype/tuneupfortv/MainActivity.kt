@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.prototype.tuneupfortv.speedtest.CloudflareSpeedTest
 import com.prototype.tuneupfortv.store.AppSettings
 import com.prototype.tuneupfortv.store.SettingsStore
 import com.prototype.tuneupfortv.ui.AppLanguage
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
                     startAppUpdateInstall = container::startAppUpdateInstall,
                     installedVersionName = container.installedVersionName,
                     installedVersionCode = container.installedVersionCode,
+                    speedTestBackends = listOf(CloudflareSpeedTest()),
                 )
             }
         }

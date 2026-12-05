@@ -24,6 +24,7 @@ object Glyphs {
     val Refresh: ImageVector by lazy {
         glyph("Refresh", 2f, "M20 11a8 8 0 0 0-14.8-3.9L3 9.3M4 5v4.3h4.3M4 13a8 8 0 0 0 14.8 3.9l2.2-2.2M20 19v-4.3h-4.3")
     }
+    val Gauge: ImageVector by lazy { glyph("Gauge", 2f, "M4.6 17.5a8.5 8.5 0 1 1 14.8 0", "M12 13.5l4-4") }
     val Debloat: ImageVector by lazy { glyph("Debloat", 2f, "M9 4h6M4.5 7h15M6.5 7l1 12.5h9l1-12.5M10 11v5M14 11v5") }
     val Plug: ImageVector by lazy { glyph("Plug", 2f, "M10 7V4m4 3V4M8 7h8v5a4 4 0 0 1-8 0V7Zm4 9v4m-3 0h6") }
     val Search: ImageVector by lazy { glyph("Search", 2f, circle(10.5f, 10.5f, 6.2f), "m15.3 15.3 5 5") }

@@ -4,6 +4,8 @@ import com.prototype.tuneupfortv.speedtest.CloudflareSpeedTest
 import com.prototype.tuneupfortv.speedtest.SpeedTestConfig
 import com.prototype.tuneupfortv.speedtest.SpeedTestError
 import com.prototype.tuneupfortv.speedtest.SpeedTestException
+import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
+import com.prototype.tuneupfortv.speedtest.SpeedTestProgress
 import com.prototype.tuneupfortv.speedtest.SpeedTestResult
 import java.io.IOException
 import java.net.InetAddress
@@ -12,6 +14,7 @@ import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.SocketAddress
 import java.net.URI
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -102,10 +105,9 @@ class CloudflareSpeedTestTest {
         assertTrue(fake.completedUploadSizes.all { it == config.uploadBytes.toLong() })
     }
 
-    @Test
-    fun theWarmupBurstIsNotCounted() {
+    private fun serveABurstThenSlowDownloads(): FakeSpeedServer {
         val burstStart = AtomicLong()
-        val fake = serve {
+        return serve {
             if (!request.isDownload) {
                 answerNormally()
             } else {
@@ -117,11 +119,106 @@ class CloudflareSpeedTestTest {
                 }
             }
         }
-        val config = quickConfig(fake.baseUrl).copy(streams = 2, warmupMillis = 500, measureMillis = 1000, downloadBytes = 20_000_000)
+    }
 
-        val result: SpeedTestResult = run(config)
+    private fun burstConfig(baseUrl: String): SpeedTestConfig =
+        quickConfig(baseUrl).copy(streams = 2, warmupMillis = 500, measureMillis = 1000, downloadBytes = 20_000_000)
+
+    @Test
+    fun theWarmupBurstIsNotCounted() {
+        val fake = serveABurstThenSlowDownloads()
+
+        val result: SpeedTestResult = run(burstConfig(fake.baseUrl))
 
         assertTrue("$result", result.downloadMbps > 1.5 && result.downloadMbps < 15)
+    }
+
+    // Progress
+
+    private fun progressConfig(baseUrl: String): SpeedTestConfig = quickConfig(baseUrl).copy(progressMillis = 100)
+
+    private fun progressOf(config: SpeedTestConfig): List<SpeedTestProgress> {
+        val events = CopyOnWriteArrayList<SpeedTestProgress>()
+        runBlocking { CloudflareSpeedTest(config).run { events += it } }
+        return events
+    }
+
+    @Test
+    fun progressFollowsThePhasesInOrderAndStopsWithTheRun() {
+        val fake = serve { answerNormally() }
+        val events = CopyOnWriteArrayList<SpeedTestProgress>()
+
+        runBlocking { CloudflareSpeedTest(progressConfig(fake.baseUrl)).run { events += it } }
+        val countAtTheEnd: Int = events.size
+        Thread.sleep(300)
+
+        assertEquals("nothing after the run ends", countAtTheEnd, events.size)
+        assertEquals(SpeedTestPhase.entries.toList(), events.filterIsInstance<SpeedTestProgress.Started>().map { it.phase })
+        val downloadStart: Int = events.indexOf(SpeedTestProgress.Started(SpeedTestPhase.DOWNLOAD))
+        val uploadStart: Int = events.indexOf(SpeedTestProgress.Started(SpeedTestPhase.UPLOAD))
+        assertTrue("$events", events.indices.all { events[it] !is SpeedTestProgress.Download || it in downloadStart..uploadStart })
+        assertTrue("$events", events.indices.all { events[it] !is SpeedTestProgress.Upload || it > uploadStart })
+
+        val latencies = events.filterIsInstance<SpeedTestProgress.Latency>()
+        assertNull("one sample has no jitter", latencies.first().jitterMillis)
+        assertTrue("$latencies", latencies.drop(1).isNotEmpty() && latencies.drop(1).all { it.jitterMillis!! >= 0 })
+        assertTrue("$latencies", latencies.all { it.pingMillis > 0 })
+
+        val downloads: List<Double> = events.filterIsInstance<SpeedTestProgress.Download>().map { it.mbps }
+        val uploads: List<Double> = events.filterIsInstance<SpeedTestProgress.Upload>().map { it.mbps }
+        // The warmup is a multiple of the interval, so a sample lands next to its end: the worst case for the divisor.
+        for (rates in listOf(downloads, uploads)) {
+            assertTrue("$rates", rates.any { it > 0 } && rates.all { it >= 0 && it < 2000 })
+        }
+    }
+
+    @Test
+    fun provisionalRatesIncludeTheBurstAtFirstAndThenSettleOnTheSlowRate() {
+        val fake = serveABurstThenSlowDownloads()
+
+        val rates: List<Double> =
+            progressOf(burstConfig(fake.baseUrl).copy(progressMillis = 100)).filterIsInstance<SpeedTestProgress.Download>().map { it.mbps }
+
+        // The first sample can still be 0 on a loaded machine that has not connected yet.
+        assertTrue("$rates", rates.first { it > 0 } > 15)
+        assertTrue("$rates", rates.last() > 1.5 && rates.last() < 15)
+    }
+
+    /** Holds the matching requests back and checks that the phase is announced before they are released. */
+    private fun assertAnnouncedWhileHeldBack(phase: SpeedTestPhase, held: (FakeSpeedServer.Request) -> Boolean) {
+        val announced = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val fake = serve {
+            if (held(request)) park(release)
+            answerNormally()
+        }
+        // Long enough that holding a request back is not taken for a stall.
+        val config = progressConfig(fake.baseUrl).copy(readTimeoutMillis = 5000)
+
+        runBlocking {
+            val job = launch(Dispatchers.Default) {
+                CloudflareSpeedTest(config).run { if (it == SpeedTestProgress.Started(phase)) announced.countDown() }
+            }
+            val inTime: Boolean = announced.await(3, TimeUnit.SECONDS)
+            release.countDown()
+            job.cancelAndJoin()
+            assertTrue("$phase was not announced while the server held back", inTime)
+        }
+    }
+
+    @Test
+    fun theLatencyPhaseIsAnnouncedBeforeTheFirstAnswer() {
+        assertAnnouncedWhileHeldBack(SpeedTestPhase.LATENCY) { it.isLatency }
+    }
+
+    @Test
+    fun theDownloadPhaseIsAnnouncedBeforeAnyData() {
+        assertAnnouncedWhileHeldBack(SpeedTestPhase.DOWNLOAD) { it.isDownload }
+    }
+
+    @Test
+    fun theUploadPhaseIsAnnouncedBeforeTheServerAsksForTheBody() {
+        assertAnnouncedWhileHeldBack(SpeedTestPhase.UPLOAD) { it.isUpload }
     }
 
     @Test
@@ -300,6 +397,11 @@ class CloudflareSpeedTestTest {
     @Test(expected = IllegalArgumentException::class)
     fun aPhaseNeedsAtLeastOneStream() {
         SpeedTestConfig(streams = 0)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun progressNeedsAPositiveInterval() {
+        SpeedTestConfig(progressMillis = 0)
     }
 
     // Failures

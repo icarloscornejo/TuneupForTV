@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -21,25 +22,33 @@ private const val BUFFER_BYTES = 64 * 1024
 private const val MAX_CONSECUTIVE_FAILURES = 3
 
 /** Measures ping, jitter, download and upload against Cloudflare's speed test endpoints. */
-class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig()) {
+class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig()) : SpeedTestBackend {
     private val executor: Executor = Dispatchers.IO.asExecutor()
 
-    /** @throws SpeedTestException when the test cannot complete. */
-    suspend fun run(): SpeedTestResult = withContext(Dispatchers.IO) {
-        val latencies: List<Double> = measureLatencies()
-        val sorted: List<Double> = latencies.sorted()
-        SpeedTestResult(
-            pingMillis = (sorted[(sorted.size - 1) / 2] + sorted[sorted.size / 2]) / 2,
-            jitterMillis = latencies.zipWithNext { previous, next -> abs(next - previous) }.average(),
-            downloadMbps = measureThroughput(::download),
-            uploadMbps = measureThroughput(::upload),
-        )
+    override val id: SpeedTestBackendId = SpeedTestBackendId.CLOUDFLARE
+
+    override suspend fun run(onProgress: (SpeedTestProgress) -> Unit): SpeedTestResult = withContext(Dispatchers.IO) {
+        onProgress(SpeedTestProgress.Started(SpeedTestPhase.LATENCY))
+        val latencies: List<Double> = measureLatencies(onProgress)
+        onProgress(SpeedTestProgress.Started(SpeedTestPhase.DOWNLOAD))
+        val downloadMbps: Double = measureThroughput(::download) { onProgress(SpeedTestProgress.Download(it)) }
+        onProgress(SpeedTestProgress.Started(SpeedTestPhase.UPLOAD))
+        val uploadMbps: Double = measureThroughput(::upload) { onProgress(SpeedTestProgress.Upload(it)) }
+        SpeedTestResult(median(latencies), jitter(latencies), downloadMbps, uploadMbps)
     }
 
-    private suspend fun measureLatencies(): List<Double> {
+    private fun median(values: List<Double>): Double {
+        val sorted: List<Double> = values.sorted()
+        return (sorted[(sorted.size - 1) / 2] + sorted[sorted.size / 2]) / 2
+    }
+
+    private fun jitter(latencies: List<Double>): Double = latencies.zipWithNext { previous, next -> abs(next - previous) }.average()
+
+    private suspend fun measureLatencies(onProgress: (SpeedTestProgress) -> Unit): List<Double> {
+        val kept = mutableListOf<Double>()
         // One extra sample, because the first also pays for the handshake.
-        val samples: List<Double> = List(config.latencySamples + 1) { index ->
-            try {
+        repeat(config.latencySamples + 1) { index ->
+            val sample: Double = try {
                 request("/__down?bytes=0") { connection, isActive ->
                     val startNanos: Long = System.nanoTime()
                     checkStatus(connection)
@@ -52,18 +61,41 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
                 val error = if (index == 0) SpeedTestError.NoNetwork else SpeedTestError.Interrupted
                 throw SpeedTestException(error, failure)
             }
+            if (index > 0) {
+                kept += sample
+                onProgress(SpeedTestProgress.Latency(median(kept), if (kept.size > 1) jitter(kept) else null))
+            }
         }
-        return samples.drop(1)
+        return kept
     }
 
-    private suspend fun measureThroughput(transfer: suspend (AtomicLong) -> Unit): Double = coroutineScope {
+    /** Bytes transferred as of one instant. */
+    private class Mark(val bytes: Long, val nanos: Long)
+
+    private suspend fun measureThroughput(
+        transfer: suspend (AtomicLong) -> Unit,
+        onRate: (Double) -> Unit,
+    ): Double = coroutineScope {
         val transferredBytes = AtomicLong()
+        val phaseStart = Mark(0, System.nanoTime())
+        val warmupEnd = AtomicReference<Mark?>()
         val streams = List(config.streams) {
             launch { repeatTransfer { transfer(transferredBytes) } }
+        }
+        val reporter = launch {
+            while (true) {
+                delay(config.progressMillis)
+                val mark: Mark? = warmupEnd.get()
+                val nowNanos: Long = System.nanoTime()
+                // Right after the warmup the divisor is tiny and would show a spike, so the phase start is used a bit longer.
+                val since: Mark = mark?.takeIf { nowNanos - it.nanos >= config.progressMillis * 1_000_000 } ?: phaseStart
+                onRate(mbps(transferredBytes.get() - since.bytes, nowNanos - since.nanos))
+            }
         }
         delay(config.warmupMillis)
         val startBytes: Long = transferredBytes.get()
         val startNanos: Long = System.nanoTime()
+        warmupEnd.set(Mark(startBytes, startNanos))
         // A blocked upload write never times out, so a stall of every stream only shows as a counter that stopped.
         val stallWindowMillis: Long = minOf(config.readTimeoutMillis.toLong(), config.measureMillis)
         delay(config.measureMillis - stallWindowMillis)
@@ -72,11 +104,14 @@ class CloudflareSpeedTest(private val config: SpeedTestConfig = SpeedTestConfig(
         val endBytes: Long = transferredBytes.get()
         val elapsedNanos: Long = System.nanoTime() - startNanos
         streams.forEach { it.cancel() }
+        // Joined so that no rate of this phase arrives once the next one has started.
+        reporter.cancelAndJoin()
         if (endBytes == bytesBeforeStallWindow) throw SpeedTestException(SpeedTestError.Interrupted)
-        val measuredBytes: Long = endBytes - startBytes
-        // bits per nanosecond is Gbps, hence the factor to Mbps.
-        measuredBytes * 8.0 * 1000 / elapsedNanos
+        mbps(endBytes - startBytes, elapsedNanos)
     }
+
+    // bits per nanosecond is Gbps, hence the factor to Mbps.
+    private fun mbps(bytes: Long, nanos: Long): Double = bytes * 8.0 * 1000 / nanos
 
     /** One stream: back to back requests until the phase cancels it. */
     private suspend fun repeatTransfer(transfer: suspend () -> Unit) {

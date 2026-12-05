@@ -23,6 +23,13 @@ import com.prototype.tuneupfortv.safety.SwapRefusal
 import com.prototype.tuneupfortv.safety.SwapStepStatus
 import com.prototype.tuneupfortv.session.DeviceSession
 import com.prototype.tuneupfortv.session.SessionState
+import com.prototype.tuneupfortv.speedtest.SpeedTestBackend
+import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
+import com.prototype.tuneupfortv.speedtest.SpeedTestError
+import com.prototype.tuneupfortv.speedtest.SpeedTestException
+import com.prototype.tuneupfortv.speedtest.SpeedTestProgress
+import com.prototype.tuneupfortv.speedtest.SpeedTestResult
+import com.prototype.tuneupfortv.speedtest.nextBackend
 import com.prototype.tuneupfortv.store.AppSettings
 import com.prototype.tuneupfortv.store.SettingsStorage
 import com.prototype.tuneupfortv.ui.ActionUi
@@ -37,6 +44,7 @@ import com.prototype.tuneupfortv.ui.DebloatUi
 import com.prototype.tuneupfortv.ui.DebloatWizard
 import com.prototype.tuneupfortv.ui.LauncherUi
 import com.prototype.tuneupfortv.ui.Screen
+import com.prototype.tuneupfortv.ui.SpeedTestUi
 import com.prototype.tuneupfortv.ui.StepStatus
 import com.prototype.tuneupfortv.ui.UpdateInstallStart
 import com.prototype.tuneupfortv.ui.UpdateProblem
@@ -73,6 +81,7 @@ private data class LocalState(
     val debloat: DebloatUi = DebloatUi(),
     val launcher: LauncherUi = LauncherUi(),
     val update: UpdateUi = UpdateUi(),
+    val speedTest: SpeedTestUi = SpeedTestUi(),
 ) {
     private val onProcesses: Boolean get() = backStack.isInProcesses()
 
@@ -105,6 +114,7 @@ class AppViewModel(
     /** What is running now, so a release can be told apart as newer. */
     installedVersionName: String = "",
     installedVersionCode: Long = 0,
+    private val speedTestBackends: List<SpeedTestBackend> = emptyList(),
 ) : ViewModel(), AppActions {
     private val localState: MutableStateFlow<LocalState> =
         MutableStateFlow(LocalState(settingsStorage.load(), update = UpdateUi(installedVersion = installedVersionName, installedCode = installedVersionCode)))
@@ -112,11 +122,11 @@ class AppViewModel(
 
     val uiState: StateFlow<AppUiState> =
         combine(localState, session.state) { local, sessionState ->
-            AppUiState(local.settings, local.settingsSaveFailed, local.backStack, sessionState, local.filter, local.selectedPackage, local.action, local.selecting, local.selection, local.debloat, local.launcher, local.update)
+            AppUiState(local.settings, local.settingsSaveFailed, local.backStack, sessionState, local.filter, local.selectedPackage, local.action, local.selecting, local.selection, local.debloat, local.launcher, local.update, local.speedTest)
         }.stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
-            AppUiState(localState.value.settings, false, localState.value.backStack, session.state.value, localState.value.filter, null, ActionUi.None, false, emptySet(), update = localState.value.update),
+            AppUiState(localState.value.settings, false, localState.value.backStack, session.state.value, localState.value.filter, null, ActionUi.None, false, emptySet(), update = localState.value.update, speedTest = localState.value.speedTest),
         )
 
     init {
@@ -138,6 +148,12 @@ class AppViewModel(
     override fun open(screen: Screen) {
         // A fresh visit starts at the top of the screen; going back from a package's page keeps its row.
         localState.update { it.copy(backStack = it.backStack + screen, selectedPackage = null) }
+        if (screen == Screen.SPEED_TEST) {
+            localState.update { local ->
+                val first: SpeedTestBackendId = speedTestBackends.minOfOrNull { it.id } ?: SpeedTestBackendId.CLOUDFLARE
+                if (local.speedTest.running) local else local.copy(speedTest = SpeedTestUi(runId = local.speedTest.runId + 1, backend = first))
+            }
+        }
         // The health screen always shows a fresh look, and so do the processes: what is running changes between visits.
         if (screen == Screen.HEALTH) readHealth()
         if (screen == Screen.PROCESSES) refresh()
@@ -151,6 +167,11 @@ class AppViewModel(
 
     /** Back closes an action screen first, then goes up a level. While a change is being made it does nothing. */
     override fun onBack() {
+        if (localState.value.backStack.last() == Screen.SPEED_TEST) {
+            cancelSpeedTest()
+            back()
+            return
+        }
         // A debloat run keeps its screen: leaving would hide what it is doing to the TV.
         if (localState.value.debloat.running || localState.value.launcher.running) return
         when (localState.value.action) {
@@ -245,6 +266,65 @@ class AppViewModel(
         val settings = localState.value.settings
         saveSettings(settings.copy(dismissedUntestedModels = settings.dismissedUntestedModels + model))
     }
+
+    // region speed test
+
+    private var speedTestJob: Job? = null
+
+    override fun startSpeedTest(backend: SpeedTestBackendId) {
+        val chosen: SpeedTestBackend = speedTestBackends.firstOrNull { it.id == backend } ?: return
+        // Checked and set in one step, so a repeated press of the remote cannot start a second run.
+        val before = localState.getAndUpdate { local ->
+            if (local.speedTest.running) local else local.copy(speedTest = SpeedTestUi(runId = local.speedTest.runId + 1, backend = backend, running = true))
+        }
+        if (before.speedTest.running) return
+        val runId: Int = before.speedTest.runId + 1
+        speedTestJob = viewModelScope.launch {
+            try {
+                val result: SpeedTestResult = chosen.run { progress -> updateSpeedTest(runId) { it.with(progress) } }
+                updateSpeedTest(runId) {
+                    it.copy(
+                        running = false,
+                        finished = true,
+                        phase = null,
+                        pingMillis = result.pingMillis,
+                        jitterMillis = result.jitterMillis,
+                        downloadMbps = result.downloadMbps,
+                        uploadMbps = result.uploadMbps,
+                    )
+                }
+            } catch (failure: SpeedTestException) {
+                failSpeedTest(runId, failure.error)
+            } catch (failure: IOException) {
+                failSpeedTest(runId, SpeedTestError.Interrupted)
+            } catch (failure: SecurityException) {
+                failSpeedTest(runId, SpeedTestError.Interrupted)
+            }
+        }
+    }
+
+    override fun cancelSpeedTest() {
+        // The new id comes first: whatever the run still reports from now on is dropped.
+        localState.update { it.copy(speedTest = SpeedTestUi(runId = it.speedTest.runId + 1, backend = it.speedTest.backend)) }
+        speedTestJob?.cancel()
+    }
+
+    /** Progress and endings come from other threads and can land late, so the run is checked inside the update. */
+    private fun updateSpeedTest(runId: Int, transform: (SpeedTestUi) -> SpeedTestUi) =
+        localState.update { if (it.speedTest.runId == runId) it.copy(speedTest = transform(it.speedTest)) else it }
+
+    private fun failSpeedTest(runId: Int, error: SpeedTestError) =
+        updateSpeedTest(runId) { it.copy(running = false, phase = null, error = error, offer = nextBackend(it.backend, speedTestBackends)) }
+
+    private fun SpeedTestUi.with(progress: SpeedTestProgress): SpeedTestUi =
+        when (progress) {
+            is SpeedTestProgress.Started -> copy(phase = progress.phase)
+            is SpeedTestProgress.Latency -> copy(pingMillis = progress.pingMillis, jitterMillis = progress.jitterMillis)
+            is SpeedTestProgress.Download -> copy(downloadMbps = progress.mbps)
+            is SpeedTestProgress.Upload -> copy(uploadMbps = progress.mbps)
+        }
+
+    // endregion
 
     // region connection
 

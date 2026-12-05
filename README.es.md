@@ -47,6 +47,10 @@ widgets y sin ajustes interminables: solo velocidad y sencillez.
   </tr>
 </table>
 
+**Prueba de velocidad** mide descarga, subida, ping y jitter, y te dice para qué calidad de video alcanza la conexión.
+Funciona aunque Tuneup no haya podido conectarse al ADB del TV. Al correrla se conecta con `speed.cloudflare.com` y
+mueve datos de verdad, así que tenelo en cuenta si tu conexión tiene límite.
+
 Todo cambio pregunta primero, dice qué va a hacer y queda escrito en un diario, así que un cambio a medias se encuentra
 y se muestra en el siguiente arranque.
 

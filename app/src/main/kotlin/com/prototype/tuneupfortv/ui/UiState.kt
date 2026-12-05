@@ -15,6 +15,9 @@ import com.prototype.tuneupfortv.safety.SwapPreview
 import com.prototype.tuneupfortv.safety.SwapStep
 import com.prototype.tuneupfortv.safety.SwapStepStatus
 import com.prototype.tuneupfortv.session.SessionState
+import com.prototype.tuneupfortv.speedtest.SpeedTestBackendId
+import com.prototype.tuneupfortv.speedtest.SpeedTestError
+import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
 import com.prototype.tuneupfortv.store.AppSettings
 
 /** How the packages and processes screens lay out their items. */
@@ -27,7 +30,24 @@ enum class ViewMode(val tag: String) {
     }
 }
 
-enum class Screen { HOME, PACKAGES, PACKAGE_DETAIL, PROCESSES, HEALTH, DEBLOAT, SETTINGS }
+enum class Screen { HOME, PACKAGES, PACKAGE_DETAIL, PROCESSES, HEALTH, DEBLOAT, SETTINGS, SPEED_TEST }
+
+/** The speed test screen: the run going on (or the last one) against [backend]. Values stay null until measured. */
+data class SpeedTestUi(
+    /** Tells runs apart, so whatever a left behind run still reports is dropped. Never goes back. */
+    val runId: Int = 0,
+    val backend: SpeedTestBackendId = SpeedTestBackendId.CLOUDFLARE,
+    val running: Boolean = false,
+    val phase: SpeedTestPhase? = null,
+    val pingMillis: Double? = null,
+    val jitterMillis: Double? = null,
+    val downloadMbps: Double? = null,
+    val uploadMbps: Double? = null,
+    val error: SpeedTestError? = null,
+    /** The backend to try after a failure. It runs only if the user accepts. */
+    val offer: SpeedTestBackendId? = null,
+    val finished: Boolean = false,
+)
 
 /** Whether the list the user is in is Processes: a package page opened from Processes belongs to it. */
 fun List<Screen>.isInProcesses(): Boolean = lastOrNull { it == Screen.PROCESSES || it == Screen.PACKAGES } == Screen.PROCESSES
@@ -229,6 +249,7 @@ data class AppUiState(
     val debloat: DebloatUi = DebloatUi(),
     val launcher: LauncherUi = LauncherUi(),
     val update: UpdateUi = UpdateUi(),
+    val speedTest: SpeedTestUi = SpeedTestUi(),
 ) {
     val screen: Screen get() = backStack.last()
     val connected: SessionState.Connected? get() = session as? SessionState.Connected
@@ -307,6 +328,10 @@ interface AppActions {
 
     /** Looks again for the latest launcher release (and at the TV). */
     fun retryLauncher()
+
+    /** Does nothing while a test is running. */
+    fun startSpeedTest(backend: SpeedTestBackendId)
+    fun cancelSpeedTest()
     fun startLauncher()
     fun undoLauncher()
 }
