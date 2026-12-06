@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -129,6 +130,9 @@ fun TuneupApp(state: AppUiState, actions: AppActions) {
         previousScreen = state.screen
     }
 
+    // The card Home opened last: Back returns the focus to it. Saveable, since a language change recreates the activity.
+    var lastOpened by rememberSaveable { mutableStateOf(HomeDestination.PACKAGES) }
+
     val palette = TuneupTheme.colors
     // A Surface, not just a background: it also sets the text color, which would otherwise be black.
     Surface(Modifier.fillMaxSize(), color = palette.screen) {
@@ -152,7 +156,7 @@ fun TuneupApp(state: AppUiState, actions: AppActions) {
                     connected == null -> IntroScreen(state.session, actions)
                     state.action != ActionUi.None -> ActionOverlay(state, connected, actions)
                     else -> when (state.screen) {
-                        Screen.HOME -> HomeScreen(state, connected, actions)
+                        Screen.HOME -> HomeScreen(state, connected, actions, lastOpened, { lastOpened = it })
                         Screen.PACKAGES -> PackagesScreen(state, connected, actions, packagesListState, packagesGridState)
                         Screen.PACKAGE_DETAIL -> PackageDetailScreen(state, connected, actions)
                         Screen.PROCESSES -> ProcessesScreen(state, connected, actions, processesListState, processesGridState)
@@ -376,7 +380,7 @@ private fun languageLabel(language: AppLanguage): Int =
 
 /** The main screen once a device is connected: four big cards, each with one live fact, and a strip about the TV. */
 @Composable
-private fun HomeScreen(state: AppUiState, connected: SessionState.Connected, actions: AppActions) {
+private fun HomeScreen(state: AppUiState, connected: SessionState.Connected, actions: AppActions, lastOpened: HomeDestination, onOpened: (HomeDestination) -> Unit) {
     val snapshot = connected.snapshot
     val runningApps = remember(snapshot) { snapshot.processPackages.values.filterNotNull().toSet().size }
     val freeKb = connected.health.now?.memoryAvailableKb
@@ -404,14 +408,14 @@ private fun HomeScreen(state: AppUiState, connected: SessionState.Connected, act
         // Same side inset as the brand bar and the strip below, so all three share edges. Nothing clips, so a focused card grows into the margin.
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.vp, vertical = 24.vp), verticalArrangement = Arrangement.spacedBy(24.vp)) {
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
-                HomeCard(R.string.packages, packagesFact, Glyphs.Packages, primary = true, onClick = { actions.open(Screen.PACKAGES) }, requestInitialFocus = true, modifier = Modifier.weight(1f))
-                HomeCard(R.string.processes, processesFact, Glyphs.Processes, primary = false, onClick = { actions.open(Screen.PROCESSES) }, modifier = Modifier.weight(1f))
-                HomeCard(R.string.speed_title, stringResource(R.string.home_fact_speed), Glyphs.Gauge, primary = false, onClick = { actions.open(Screen.SPEED_TEST) }, modifier = Modifier.weight(1f))
+                HomeCard(R.string.packages, packagesFact, Glyphs.Packages, primary = true, onClick = { onOpened(HomeDestination.PACKAGES); actions.open(Screen.PACKAGES) }, requestInitialFocus = lastOpened == HomeDestination.PACKAGES, modifier = Modifier.weight(1f))
+                HomeCard(R.string.processes, processesFact, Glyphs.Processes, primary = false, onClick = { onOpened(HomeDestination.PROCESSES); actions.open(Screen.PROCESSES) }, requestInitialFocus = lastOpened == HomeDestination.PROCESSES, modifier = Modifier.weight(1f))
+                HomeCard(R.string.speed_title, stringResource(R.string.home_fact_speed), Glyphs.Gauge, primary = false, onClick = { onOpened(HomeDestination.SPEED_TEST); actions.open(Screen.SPEED_TEST) }, requestInitialFocus = lastOpened == HomeDestination.SPEED_TEST, modifier = Modifier.weight(1f))
             }
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.vp)) {
-                HomeCard(R.string.health_title, healthFact, Glyphs.Health, primary = false, onClick = { actions.open(Screen.HEALTH) }, modifier = Modifier.weight(1f))
-                HomeCard(R.string.debloat_title, debloatFact, Glyphs.Debloat, primary = false, onClick = actions::openDebloat, modifier = Modifier.weight(1f))
-                HomeCard(R.string.settings, settingsFact, Glyphs.Settings, primary = false, onClick = { actions.open(Screen.SETTINGS) }, modifier = Modifier.weight(1f))
+                HomeCard(R.string.health_title, healthFact, Glyphs.Health, primary = false, onClick = { onOpened(HomeDestination.HEALTH); actions.open(Screen.HEALTH) }, requestInitialFocus = lastOpened == HomeDestination.HEALTH, modifier = Modifier.weight(1f))
+                HomeCard(R.string.debloat_title, debloatFact, Glyphs.Debloat, primary = false, onClick = { onOpened(HomeDestination.DEBLOAT); actions.openDebloat() }, requestInitialFocus = lastOpened == HomeDestination.DEBLOAT, modifier = Modifier.weight(1f))
+                HomeCard(R.string.settings, settingsFact, Glyphs.Settings, primary = false, onClick = { onOpened(HomeDestination.SETTINGS); actions.open(Screen.SETTINGS) }, requestInitialFocus = lastOpened == HomeDestination.SETTINGS, modifier = Modifier.weight(1f))
             }
         }
         Box(Modifier.padding(horizontal = 6.vp)) { DeviceStrip(connected, runningApps, actions) }
@@ -869,6 +873,7 @@ private fun PackagesActionBar(
     state: AppUiState,
     shownIds: List<String>,
     initialFocus: Boolean,
+    firstFocus: FocusRequester,
     openFilters: () -> Unit,
     filtersFocus: FocusRequester,
     actions: AppActions,
@@ -880,11 +885,13 @@ private fun PackagesActionBar(
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.vp), horizontalArrangement = Arrangement.spacedBy(16.vp), verticalArrangement = Arrangement.spacedBy(8.vp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.select_summary, count, shownIds.size), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(end = 8.vp))
             // The three changes are disabled and skipped by the D-pad with nothing selected; this button takes the focus.
-            if (allSelected) {
-                FocusButton(stringResource(R.string.select_clear), onClick = actions::clearSelection, requestInitialFocus = initialFocus)
-            } else {
-                FocusButton(stringResource(R.string.select_all_shown), onClick = { actions.selectAll(shownIds) }, requestInitialFocus = initialFocus)
-            }
+            // One button whose label flips, so it keeps the focus when the choice becomes complete or not.
+            FocusButton(
+                stringResource(if (allSelected) R.string.select_clear else R.string.select_all_shown),
+                onClick = { if (allSelected) actions.clearSelection() else actions.selectAll(shownIds) },
+                modifier = Modifier.focusRequester(firstFocus),
+                requestInitialFocus = initialFocus,
+            )
             FocusButton(stringResource(R.string.batch_disable, count), onClick = { actions.askBatch(ActionKind.DISABLE) }, enabled = count > 0, style = ButtonStyle.DANGER)
             FocusButton(stringResource(R.string.batch_restore, count), onClick = { actions.askBatch(ActionKind.RESTORE) }, enabled = count > 0)
             FocusButton(stringResource(R.string.batch_force_stop, count), onClick = { actions.askBatch(ActionKind.FORCE_STOP) }, enabled = count > 0)
@@ -892,7 +899,7 @@ private fun PackagesActionBar(
         }
     } else {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.vp), horizontalArrangement = Arrangement.spacedBy(16.vp), verticalAlignment = Alignment.CenterVertically) {
-            FocusButton(stringResource(R.string.select_start), onClick = actions::startSelecting, requestInitialFocus = initialFocus)
+            FocusButton(stringResource(R.string.select_start), onClick = actions::startSelecting, modifier = Modifier.focusRequester(firstFocus), requestInitialFocus = initialFocus)
             TextEntryField(filter.query, { value -> actions.updateFilter { it.copy(query = value) } }, stringResource(R.string.search_hint), Modifier.weight(1f))
             FocusButton(filtersLabel(filter), onClick = openFilters, modifier = Modifier.focusRequester(filtersFocus))
         }
@@ -927,9 +934,26 @@ private fun PackagesScreen(state: AppUiState, connected: SessionState.Connected,
         state.selecting -> stringResource(R.string.select_title)
         else -> stringResource(R.string.packages)
     }
+    // Entering or leaving "Select several" swaps the buttons of the bar, and the one that had the focus is gone: the first
+    // button of the new mode takes it, unless a row of the list has it (Back from a ticked row must not jump to the top).
+    val barFirstFocus = remember { FocusRequester() }
+    var listHasFocus by remember { mutableStateOf(false) }
+    var firstModeLook by remember { mutableStateOf(true) }
+    LaunchedEffect(state.selecting) {
+        if (firstModeLook) {
+            firstModeLook = false
+        } else if (!listHasFocus) {
+            withFrameNanos { }
+            try {
+                barFirstFocus.requestFocus()
+            } catch (notAttached: IllegalStateException) {
+                // The bar is not on screen (Filters is open): nothing to focus.
+            }
+        }
+    }
     InnerScreen(connected, title, subtitle) {
         FiltersHost(filtersOpen, { filtersOpen = it }, filter, state.viewMode, actions) { openFilters, filtersFocus ->
-            PackagesActionBar(state, visible.map { it.record.id }, placeInitialFocus && returnKey == null, openFilters, filtersFocus, actions)
+            PackagesActionBar(state, visible.map { it.record.id }, placeInitialFocus && returnKey == null, barFirstFocus, openFilters, filtersFocus, actions)
             ItemsPanel(
                 mode = state.viewMode,
                 listState = listState,
@@ -960,7 +984,7 @@ private fun PackagesScreen(state: AppUiState, connected: SessionState.Connected,
                         onClick = { if (state.selecting) actions.toggleSelected(item.record.id) else actions.openPackage(item.record.id) },
                     )
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).onFocusChanged { listHasFocus = it.hasFocus },
             )
         }
     }
@@ -1201,8 +1225,8 @@ private fun PackageDetailScreen(state: AppUiState, connected: SessionState.Conne
                         val overrideChoices = if (classification.automatic in pickable || classification.automatic == Category.ESSENTIAL) pickable else pickable + classification.automatic
                         FocusRow(
                             onClick = { changingCategory = !changingCategory },
-                            // With nothing to press on the page, this is the one useful stop.
-                            requestInitialFocus = allowedActions.isEmpty(),
+                            // With nothing harmless to press on the page, this is the one useful stop.
+                            requestInitialFocus = firstHarmlessAction(allowedActions) == null,
                             kind = FocusKind.CONTROL,
                             idleBackground = palette.surfaceRaised,
                             contentPadding = 20.vp,

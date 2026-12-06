@@ -21,6 +21,13 @@ All notable changes to this project are written here. The format follows
 
 ### Fixed
 
+- With the remote, every screen now opens with one control focused: Debloat after Back from the confirmation, the
+  Launcher step of the cleanup, and Health (which was waiting for its first reading).
+- Back to Home puts the focus on the card that was opened, not always on Packages.
+- Packages: after "Select several" and Back, the focus is on "Select several"; "Select all" and "Clear" keep the
+  focus when they swap.
+- The search box leaves edit mode when Back closes the keyboard, so the arrows move to the next control again.
+- A package's page opens with a harmless button focused (Restore or Force stop), never Disable or Uninstall.
 - On a fast line Cloudflare answered that the request limit was reached and no test finished. If the limit still comes
   in the middle of a test, what was measured is shown as "test cut short".
 - The wait after a limit is shown in minutes or hours instead of seconds.

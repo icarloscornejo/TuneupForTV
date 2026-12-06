@@ -41,7 +41,8 @@ fun HealthScreen(connected: SessionState.Connected, actions: AppActions) {
         stringResource(R.string.health_title),
         stringResource(R.string.health_subtitle),
         trailing = {
-            FocusButton(stringResource(R.string.health_read_again), onClick = actions::readHealth, enabled = !health.reading, requestInitialFocus = true)
+            // Not disabled while reading: Health starts a read as it opens, and a disabled button cannot take the first focus.
+            FocusButton(stringResource(R.string.health_read_again), onClick = { if (!health.reading) actions.readHealth() }, requestInitialFocus = true, loading = health.reading)
         },
     ) {
         // The padding gives the scale and halo of a focused card room.

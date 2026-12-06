@@ -13,12 +13,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -218,6 +222,7 @@ fun FocusRow(
  * A text field that merely takes D-pad focus pops the on-screen keyboard open over the list, so here it is a row:
  * center opens the editor, and leaving the editor (Done, or moving focus away) goes back to the row.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TextEntryField(
     value: String,
@@ -233,6 +238,17 @@ fun TextEntryField(
     if (editing) {
         var gainedFocus by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { fieldFocus.requestFocus() }
+        // Back closes the keyboard without the field losing focus, so the box would stay in edit mode, with the arrows
+        // moving only the cursor. When the keyboard goes away, edit mode ends and the focus returns to the row.
+        val leaveEditing = {
+            returnFocusToRow = true
+            editing = false
+        }
+        val imeWatch = remember { ImeWatch() }
+        val imeVisible = WindowInsets.isImeVisible
+        LaunchedEffect(imeVisible) { if (imeWatch.onVisible(imeVisible)) leaveEditing() }
+        // For a TV that reports no keyboard insets: a Back that reaches the app leaves edit mode too.
+        BackHandler(onBack = leaveEditing)
         EditableTextField(
             value = value,
             onValueChange = onValueChange,
@@ -244,10 +260,7 @@ fun TextEntryField(
                 .onFocusChanged { state ->
                     if (state.isFocused) gainedFocus = true else if (gainedFocus) editing = false
                 },
-            onDone = {
-                returnFocusToRow = true
-                editing = false
-            },
+            onDone = leaveEditing,
         )
     } else {
         LaunchedEffect(returnFocusToRow) {

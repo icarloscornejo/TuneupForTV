@@ -157,6 +157,8 @@ private fun Buttons(ui: LauncherUi, plan: LauncherPlan?, canUndo: Boolean, hasOp
             FocusButton(
                 stringResource(if (offering) R.string.debloat_skip else R.string.debloat_finish),
                 onClick = actions::finishDebloat,
+                // Never Undo or the swap: they change the TV, and the buttons before this one come and go as the plan loads.
+                requestInitialFocus = true,
                 style = if (offering) ButtonStyle.SECONDARY else ButtonStyle.PRIMARY,
             )
         }

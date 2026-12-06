@@ -478,14 +478,16 @@ fun ActionButtons(packageId: String, allowed: List<ActionKind>, blockedReason: R
         return
     }
     FlowRowButtons {
-        // The first button takes the focus, so after an action screen closes the remote has somewhere to start.
+        // The first harmless button takes the focus, so after an action screen closes the remote has somewhere to start
+        // and a double OK on a freshly opened page never reaches Disable.
+        val focused = firstHarmlessAction(allowed)
         allowed.forEachIndexed { index, kind ->
             val style = when (kind) {
                 ActionKind.DISABLE, ActionKind.UNINSTALL -> ButtonStyle.DANGER
                 ActionKind.RESTORE -> ButtonStyle.PRIMARY
                 ActionKind.FORCE_STOP -> ButtonStyle.SECONDARY
             }
-            FocusButton(actionLabel(kind), onClick = { actions.askAction(packageId, kind) }, requestInitialFocus = index == 0, style = style)
+            FocusButton(actionLabel(kind), onClick = { actions.askAction(packageId, kind) }, requestInitialFocus = index == focused, style = style)
         }
     }
 }

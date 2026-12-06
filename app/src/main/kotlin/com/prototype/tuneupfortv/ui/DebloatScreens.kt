@@ -231,8 +231,9 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
     // A button asks for the focus only when the screen or the step appears: changing tab must leave the focus on the tab.
     // Down from a tab goes to the action of the tab when it has one, then on to the list.
     val actionRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    var firstLook by remember(step) { mutableStateOf(true) }
-    LaunchedEffect(step) { firstLook = false }
+    // Keyed by the view too: Back from the confirmation changes only the view, and the step's button must ask again.
+    var firstLook by remember(step, view) { mutableStateOf(true) }
+    LaunchedEffect(step, view) { firstLook = false }
     // Whether the list below has an action to jump to: the confirmation, the run and the launcher have their own screens.
     val hasButton = when (view) {
         DebloatView.RUN, DebloatView.CONFIRM, DebloatView.LAUNCHER -> false
