@@ -281,8 +281,28 @@ class AppViewModelTest {
         viewModel.updateFilter { it.copy(query = "tv") }
         viewModel.back()
         viewModel.open(Screen.PACKAGES)
-        assertEquals("sony", viewModel.uiState.value.filter.query)
+        assertEquals("", viewModel.uiState.value.filter.query)
         assertTrue(viewModel.uiState.value.filter.showAll)
+    }
+
+    @Test
+    fun openingAListFromHomeEmptiesItsSearchButComingBackFromAPackageKeepsIt() {
+        val viewModel = viewModel()
+        viewModel.awaitConnected()
+        viewModel.open(Screen.PACKAGES)
+        viewModel.updateFilter { it.copy(query = "zzz") }
+        viewModel.openPackage(USER_APP)
+        viewModel.back()
+        assertEquals("zzz", viewModel.uiState.value.filter.query)
+        viewModel.back()
+        viewModel.open(Screen.PACKAGES)
+        assertEquals("", viewModel.uiState.value.filter.query)
+        viewModel.back()
+        viewModel.open(Screen.PROCESSES)
+        viewModel.updateFilter { it.copy(query = "tv") }
+        viewModel.back()
+        viewModel.open(Screen.PROCESSES)
+        assertEquals("", viewModel.uiState.value.filter.query)
     }
 
     @Test

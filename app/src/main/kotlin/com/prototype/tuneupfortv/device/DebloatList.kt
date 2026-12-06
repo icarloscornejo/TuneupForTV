@@ -33,7 +33,7 @@ object DebloatLists {
      * - A plain line is a suggested package; text after `#` is its note.
      * - `#? package` is an optional package that starts unchecked.
      * - Any other comment is only text, even when it names a package: sources use them for packages to keep.
-     *   The comment right before a package, with no blank line between, names its group.
+     *   The comment lines right before a package, with no blank line between, name its group (see [groupTitle]).
      */
     fun parse(fileName: String, text: String): DebloatList? {
         val lines: List<String> = text.removePrefix("\uFEFF").lines().map { it.trimEnd('\r').trim() }
@@ -47,7 +47,18 @@ object DebloatLists {
         val seen = mutableSetOf<String>()
         var groupName: String? = null
         var groupEntries = mutableListOf<DebloatEntry>()
-        var pendingComment: String? = null
+        // The comment lines glued to the next package, in order. A commented-out package ends them: what follows is not a title.
+        val pendingLines = mutableListOf<String>()
+        var pendingEnded = false
+
+        fun addComment(text: String) {
+            when {
+                text.isEmpty() -> { pendingLines.clear(); pendingEnded = false }
+                pendingEnded -> Unit
+                PACKAGE_NAME.matches(text.substringBefore(' ').substringBefore('\t')) -> pendingEnded = true
+                else -> pendingLines += text
+            }
+        }
 
         fun closeGroup() {
             if (groupEntries.isNotEmpty()) groups += DebloatGroup(groupName.orEmpty(), groupEntries)
@@ -59,10 +70,11 @@ object DebloatLists {
             if (!PACKAGE_NAME.matches(packageId)) return false
             val note: String? = rawEntry.substringAfter('#', "").trim().ifEmpty { null }
             if (!seen.add(packageId)) return true
-            if (pendingComment != null) {
+            if (pendingLines.isNotEmpty()) {
                 closeGroup()
-                groupName = pendingComment
-                pendingComment = null
+                groupName = groupTitle(pendingLines.joinToString(" "))
+                pendingLines.clear()
+                pendingEnded = false
             }
             groupEntries += if (packageId in NEVER_SUGGESTED) {
                 DebloatEntry(packageId, NEVER_SUGGESTED_NOTE, suggested = false)
@@ -74,18 +86,29 @@ object DebloatLists {
 
         for (line in lines.drop(startIndex)) {
             when {
-                line.isEmpty() -> pendingComment = null
+                line.isEmpty() -> addComment("")
                 line.startsWith(OPTIONAL_MARKER) -> {
                     val body: String = line.removePrefix(OPTIONAL_MARKER).trim()
                     // An optional marker with something that is not a package is just text.
-                    if (!add(body, suggested = false)) pendingComment = body.ifEmpty { null }
+                    if (!add(body, suggested = false)) addComment(body)
                 }
-                line.startsWith("#") -> pendingComment = line.trimStart('#').trim().ifEmpty { null }
+                line.startsWith("#") -> addComment(line.trimStart('#').trim())
                 else -> if (!add(line, suggested = true)) return null
             }
         }
         closeGroup()
         return if (groups.isEmpty()) null else DebloatList(fileName, title, groups)
+    }
+
+    private const val MAX_TITLE: Int = 200
+
+    /** A group title is a line on screen: the whole comment when it fits, else its first sentence, else cut at a word. */
+    private fun groupTitle(comment: String): String {
+        if (comment.length <= MAX_TITLE) return comment
+        val sentenceEnd: Int = comment.indexOf(". ")
+        val sentence: String = if (sentenceEnd >= 0) comment.substring(0, sentenceEnd + 1) else comment
+        if (sentence.length <= MAX_TITLE) return sentence
+        return sentence.take(MAX_TITLE - 1).let { if (' ' in it) it.substringBeforeLast(' ') else it } + "…"
     }
 
     /** The one list that belongs to this TV: the hand-made one on a verified BF1, else the best fit of the same brand, else none. */

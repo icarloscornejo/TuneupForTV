@@ -18,6 +18,7 @@ import com.prototype.tuneupfortv.session.SessionState
 import com.prototype.tuneupfortv.store.AppSettings
 import com.prototype.tuneupfortv.ui.Screen
 import com.prototype.tuneupfortv.ui.StepStatus
+import com.prototype.tuneupfortv.ui.debloatSuggestedCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -89,6 +90,15 @@ class DebloatTest {
 
     private fun AppViewModel.settled() =
         eventually("the run is over") { uiState.value.debloat.running.not() && uiState.value.connected?.refreshing == false }
+
+    @Test
+    fun homeCountMatchesTheHeaderOnOpen() {
+        val viewModel = viewModel()
+        val state = viewModel.uiState.value
+        val connected = checkNotNull(state.connected)
+        // What the header counts is what is ticked, and on opening that is what Home calls suggested.
+        assertEquals(state.debloat.chosen.size, debloatSuggestedCount(state, connected))
+    }
 
     @Test
     fun onlyWhatAppliesStartsTickedAndAProtectedPackageIsSkippedWhenForced() {

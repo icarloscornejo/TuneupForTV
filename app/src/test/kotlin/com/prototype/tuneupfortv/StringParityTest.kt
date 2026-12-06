@@ -49,6 +49,25 @@ class StringParityTest {
         assertEquals(english, spanish)
     }
 
+    /** A count with a noun must read right at 1, so these are plurals and never plain strings. */
+    private val countKeys = listOf(
+        "packages_shown", "packages_shown_all", "matches_shown", "home_fact_packages", "home_fact_processes", "home_fact_debloat",
+        "debloat_pick_subtitle", "debloat_result_hero", "debloat_confirm_title", "closeall_body", "batch_body", "overview_health_crashes",
+        "debloat_selected_count", "select_summary", "force_stop_reopened", "count_processes", "count_apps",
+    )
+
+    @Test
+    fun countKeysArePluralsInBothLanguages() {
+        for (directory in listOf("values", "values-es")) {
+            val asPlurals = plurals(directory).keys
+            val asStrings = load(directory).keys
+            for (key in countKeys) {
+                assertTrue("$key is not a plural in $directory", key in asPlurals)
+                assertTrue("$key is still a plain string in $directory", key !in asStrings)
+            }
+        }
+    }
+
     @Test
     fun placeholdersMatchBetweenLanguages() {
         val english = load("values")

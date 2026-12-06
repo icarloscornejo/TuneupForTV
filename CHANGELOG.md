@@ -33,6 +33,14 @@ All notable changes to this project are written here. The format follows
 - The wait after a limit is shown in minutes or hours instead of seconds.
 - When Cloudflare is limiting requests, fast.com is offered first and M-Lab after it, since M-Lab reads far below a
   fast line.
+- Debloat: a row that is not ticked no longer says "Will disable" (it says "Not selected"), and the header, the tab,
+  the footer and Home count the same apps. The screen reader is no longer counted as something to disable.
+- Debloat: a group explanation written on several lines of a list is shown whole, not only its last line.
+- Debloat: the cleanup confirmation names the apps about to be disabled.
+- Home: the facts under each card wrap to up to 3 lines instead of being cut with an ellipsis.
+- Packages and Processes say how many there are in all when their filter hides some, so the numbers match Home.
+- Packages and Processes open with an empty search when you come from Home.
+- A count of 1 reads in the singular ("1 app", "1 package") in English and Spanish.
 
 ## [1.2.0] - 2026-12-05
 

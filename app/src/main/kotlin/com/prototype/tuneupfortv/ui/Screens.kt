@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -387,8 +388,8 @@ private fun HomeScreen(state: AppUiState, connected: SessionState.Connected, act
     val unknown = stringResource(R.string.health_unknown_short)
     // Refresh reads packages and processes again: while it does, the numbers that come from them are skeletons.
     val refreshing = connected.refreshing
-    val packagesFact = if (refreshing) null else stringResource(R.string.home_fact_packages, snapshot.packages.size, runningApps)
-    val processesFact = if (refreshing) null else stringResource(R.string.home_fact_processes, snapshot.processes.size)
+    val packagesFact = if (refreshing) null else pluralStringResource(R.plurals.home_fact_packages, snapshot.packages.size, snapshot.packages.size, runningApps)
+    val processesFact = if (refreshing) null else pluralStringResource(R.plurals.home_fact_processes, snapshot.processes.size, snapshot.processes.size)
     // Health is read in the background right after connecting: until it answers (or fails) its numbers are skeletons.
     val healthPending = healthPending(connected)
     val healthFact = if (healthPending) null else if (freeKb == null) unknown else stringResource(R.string.home_fact_health_free, freeKb / 1024)
@@ -398,7 +399,7 @@ private fun HomeScreen(state: AppUiState, connected: SessionState.Connected, act
     val debloatFact = when (suggested) {
         null -> null
         0 -> stringResource(R.string.home_fact_debloat_none)
-        else -> stringResource(R.string.home_fact_debloat, suggested)
+        else -> pluralStringResource(R.plurals.home_fact_debloat, suggested, suggested)
     }
     // A newer Tuneup found at start is told here, on the card that leads to the place where it is installed.
     val settingsFact = state.update.available?.let { stringResource(R.string.home_update_available, it.versionName) } ?: stringResource(languageLabel(state.language))
@@ -501,10 +502,10 @@ private fun HomeCard(
             ) { Icon(icon, contentDescription = null, tint = if (primary) inner.primary.content else inner.text, modifier = Modifier.size(48.vp)) }
             Column(verticalArrangement = Arrangement.spacedBy(4.vp)) {
                 Text(stringResource(title), style = MaterialTheme.typography.headlineSmall)
-                // The fact and its skeleton live in a box of the line's own height, so the card does not move when the number arrives.
-                Box(Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) {
+                // The fact and its skeleton start at a line's own height, so the card barely moves when the number arrives. A long fact wraps, it is never cut.
+                Box(Modifier.heightIn(min = 22.dp), contentAlignment = Alignment.CenterStart) {
                     if (fact != null) {
-                        Text(fact, style = MaterialTheme.typography.bodyMedium, color = inner.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fact, style = MaterialTheme.typography.bodyMedium, color = inner.muted, maxLines = 3)
                     } else {
                         Skeleton(Modifier.width(220.dp).height(16.dp))
                     }
@@ -883,7 +884,7 @@ private fun PackagesActionBar(
         val count = state.selection.size
         val allSelected = shownIds.isNotEmpty() && state.selection.containsAll(shownIds)
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 6.vp), horizontalArrangement = Arrangement.spacedBy(16.vp), verticalArrangement = Arrangement.spacedBy(8.vp), itemVerticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.select_summary, count, shownIds.size), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(end = 8.vp))
+            Text(pluralStringResource(R.plurals.select_summary, count, count, shownIds.size), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(end = 8.vp))
             // The three changes are disabled and skipped by the D-pad with nothing selected; this button takes the focus.
             // One button whose label flips, so it keeps the focus when the choice becomes complete or not.
             FocusButton(
@@ -916,9 +917,12 @@ private fun PackagesScreen(state: AppUiState, connected: SessionState.Connected,
         state.selecting -> stringResource(R.string.select_subtitle)
         // Nothing to count: the blank state in the list says it, so the header does not say "0".
         visible.isEmpty() -> null
-        filter.query.isNotBlank() -> stringResource(R.string.matches_shown, visible.size)
-        filter.showAll -> stringResource(R.string.packages_shown_all, visible.size)
-        else -> stringResource(R.string.packages_shown, visible.size)
+        filter.query.isNotBlank() -> pluralStringResource(R.plurals.matches_shown, visible.size, visible.size)
+        else -> {
+            val shown = pluralStringResource(if (filter.showAll) R.plurals.packages_shown_all else R.plurals.packages_shown, visible.size, visible.size)
+            // Home counts every package: when the filter hides some, say how many there are in all so the numbers meet.
+            if (visible.size < items.size) stringResource(R.string.packages_shown_filtered, shown, items.size) else shown
+        }
     }
     // Coming back from a package's page, the focus returns to that package's row; a fresh visit starts on the first action.
     val returnKey = state.selectedPackage?.takeIf { id -> visible.any { it.record.id == id } }
@@ -1325,7 +1329,14 @@ private fun ProcessesScreen(state: AppUiState, connected: SessionState.Connected
     val visible = remember(items, filter) { PackageList.filterProcesses(items, filter) }
     // Processes and apps are not the same count: an app can run several, and Force stop all stops apps.
     val closableApps = remember(snapshot, connected.classifications, filter) { ForceCloseAll.shown(snapshot, connected.classifications, filter).size }
-    val subtitle = if (visible.isEmpty()) null else stringResource(R.string.processes_shown_apps, visible.size, closableApps)
+    val shownProcesses = pluralStringResource(R.plurals.count_processes, visible.size, visible.size)
+    val shownApps = pluralStringResource(R.plurals.count_apps, closableApps, closableApps)
+    val subtitle = when {
+        visible.isEmpty() -> null
+        // Home counts every process: when the filter hides some, say how many there are in all.
+        visible.size < items.size -> stringResource(R.string.processes_shown_filtered, shownProcesses, shownApps, items.size)
+        else -> stringResource(R.string.processes_shown_apps, shownProcesses, shownApps)
+    }
     var visited by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visited = true }
     val scrollReset = rememberScrollResetFlag(filter, state.viewMode)

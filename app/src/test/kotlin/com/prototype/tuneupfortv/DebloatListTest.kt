@@ -115,6 +115,39 @@ class DebloatListTest {
         assertEquals(listOf("sony-bravia-bf1"), ranked.others.map { it.fileName })
     }
 
+    private fun groupName(text: String): String = parse(text).groups.single().name
+
+    @Test
+    fun commentLinesGluedToAPackageAreOneGroupTitle() {
+        val title = groupName("# Title\n\n# The next four are modules: worked here, re-enable if\n# the Play Store or Assistant misbehave.\ncom.a.b\n")
+        assertEquals("The next four are modules: worked here, re-enable if the Play Store or Assistant misbehave.", title)
+    }
+
+    @Test
+    fun aBlankLineOrABareHashStartsTheTitleAgain() {
+        assertEquals("Second", groupName("# Title\n\n# First\n\n# Second\ncom.a.b\n"))
+        assertEquals("Second", groupName("# Title\n\n# First\n#\n# Second\ncom.a.b\n"))
+    }
+
+    @Test
+    fun aCommentedOutPackageEndsTheTitle() {
+        assertEquals("Heading", groupName("# Title\n\n# Heading\n# com.x.off   # kept on purpose\n# more text about it\ncom.a.b\n"))
+    }
+
+    @Test
+    fun aBlockOverTwoHundredCharactersKeepsItsFirstSentence() {
+        val block = "# Privacy Sandbox / federated learning. ${"Then a long explanation of why. ".repeat(8)}\n# and one more line\n"
+        assertEquals("Privacy Sandbox / federated learning.", groupName("# Title\n\n${block}com.a.b\n"))
+    }
+
+    @Test
+    fun aSingleSentenceOverTwoHundredCharactersIsCutAtAWordWithAnEllipsis() {
+        val title = groupName("# Title\n\n# ${"word ".repeat(80).trim()}\ncom.a.b\n")
+        assertTrue(title.endsWith("…"))
+        assertTrue(title.length <= 200)
+        assertFalse(title.dropLast(1).endsWith(" "))
+    }
+
     @Test
     fun theEntryStateFollowsTheRejectReason() {
         assertEquals(DebloatEntryState.WILL_DISABLE, DebloatEntryState.from(null))

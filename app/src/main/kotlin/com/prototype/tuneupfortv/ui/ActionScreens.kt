@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -158,7 +159,7 @@ fun ActionOverlay(state: AppUiState, connected: SessionState.Connected, actions:
         )
         is ActionUi.ClosedAll -> MessageView(
             R.string.closeall_done_title,
-            stringResource(R.string.closeall_done, ui.stopped, ui.failed) + if (ui.reopened > 0) "\n" + stringResource(R.string.force_stop_reopened, ui.reopened) else "",
+            stringResource(R.string.closeall_done, ui.stopped, ui.failed) + if (ui.reopened > 0) "\n" + pluralStringResource(R.plurals.force_stop_reopened, ui.reopened, ui.reopened) else "",
             actions::dismissAction,
             tone = if (ui.failed == 0) Tone.SUCCESS else Tone.WARNING,
             glyph = if (ui.failed == 0) "✓" else "!",
@@ -540,7 +541,7 @@ private fun ConfirmCloseAll(actions: AppActions, ui: ActionUi.ConfirmCloseAll) {
             // The text box has air above its letters (leading and ascent): pulled up so the letters, not the box, meet the symbol's edge.
             Column(Modifier.weight(1f).offset(y = (-3).dp)) {
                 Text(stringResource(R.string.closeall_title), style = MaterialTheme.typography.headlineLarge)
-                Text(stringResource(R.string.closeall_body, targets.size), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp), color = TuneupTheme.colors.muted)
+                Text(pluralStringResource(R.plurals.closeall_body, targets.size, targets.size), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp), color = TuneupTheme.colors.muted)
             }
         }
         Row(Modifier.padding(top = 24.vp), horizontalArrangement = Arrangement.spacedBy(16.vp)) {
@@ -594,7 +595,7 @@ private fun ConfirmBatch(state: AppUiState, connected: SessionState.Connected, a
                 StatusSymbol(Tone.WARNING, "!", Modifier.padding(bottom = 28.vp))
                 Text(stringResource(R.string.kicker_confirm_batch), style = MaterialTheme.typography.titleSmall, color = palette.muted, modifier = Modifier.padding(bottom = 12.vp))
                 Text("${actionLabel(ui.kind)}: ${stringResource(R.string.batch_title)}", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(bottom = 16.vp))
-                BodyText(stringResource(R.string.batch_body, plan.runnable.size))
+                BodyText(pluralStringResource(R.plurals.batch_body, plan.runnable.size, plan.runnable.size))
                 Spacer(Modifier.height(17.vp))
                 Row(horizontalArrangement = Arrangement.spacedBy(16.vp)) {
                     // The safe choice has the focus, and the buttons come before the long list.
@@ -642,7 +643,7 @@ private fun BatchDoneView(state: AppUiState, actions: AppActions, result: BatchR
         kicker = stringResource(R.string.batch_title),
     ) {
         BodyText(stringResource(R.string.batch_summary, result.succeeded, result.skipped, result.untried))
-        if (result.reopened > 0) BodyText(stringResource(R.string.force_stop_reopened, result.reopened))
+        if (result.reopened > 0) BodyText(pluralStringResource(R.plurals.force_stop_reopened, result.reopened, result.reopened))
         if (result.undone > 0 || result.undoFailed > 0) BodyText(stringResource(R.string.batch_undone, result.undone, result.undoFailed))
         val journal = state.connected?.journalEntries.orEmpty()
         // What did not go through, with the TV's own words. The change that stopped the batch has its own report below.

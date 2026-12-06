@@ -162,8 +162,15 @@ class AppViewModel(
     private var launcherRelease: LauncherRelease? = null
 
     override fun open(screen: Screen) {
-        // A fresh visit starts at the top of the screen; going back from a package's page keeps its row.
-        localState.update { it.copy(backStack = it.backStack + screen, selectedPackage = null) }
+        // A fresh visit starts at the top of the screen with an empty search; going back from a package's page keeps both.
+        localState.update {
+            it.copy(
+                backStack = it.backStack + screen,
+                selectedPackage = null,
+                packagesFilter = if (screen == Screen.PACKAGES) it.packagesFilter.copy(query = "") else it.packagesFilter,
+                processesFilter = if (screen == Screen.PROCESSES) it.processesFilter.copy(query = "") else it.processesFilter,
+            )
+        }
         if (screen == Screen.SPEED_TEST) {
             localState.update { local ->
                 if (local.speedTest.running) local else local.copy(speedTest = local.speedTest.fresh(firstSpeedTestBackend))

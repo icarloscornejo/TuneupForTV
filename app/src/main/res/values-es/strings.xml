@@ -160,11 +160,19 @@
     <string name="result_relaunched">Se detuvo, pero Android la volvió a abrir enseguida: algo del TV la arranca. Para mantenerla cerrada, deshabilitala.</string>
     <string name="result_still_running_title">Sigue corriendo</string>
     <string name="result_still_running">El TV dice que se detuvo, pero sigue corriendo.</string>
-    <string name="force_stop_reopened">%1$d volvieron a abrirse o siguieron corriendo. Para mantenerlas cerradas, deshabilitalas.</string>
+    <plurals name="force_stop_reopened">
+        <item quantity="one">%1$d volvió a abrirse o siguió corriendo. Para mantenerla cerrada, deshabilitala.</item>
+        <item quantity="many">%1$d volvieron a abrirse o siguieron corriendo. Para mantenerlas cerradas, deshabilitalas.</item>
+        <item quantity="other">%1$d volvieron a abrirse o siguieron corriendo. Para mantenerlas cerradas, deshabilitalas.</item>
+    </plurals>
     <string name="result_stop_failed">No se pudo detener la app. Intenta de nuevo.</string>
     <string name="force_stop_all">Detener todo</string>
     <string name="closeall_title">Detener todo</string>
-    <string name="closeall_body">Se detendrán %1$d apps en ejecución de la lista en pantalla. Los paquetes protegidos, esta app, el launcher y el teclado nunca se tocan.</string>
+    <plurals name="closeall_body">
+        <item quantity="one">Se detendrá %1$d app en ejecución de la lista en pantalla. Los paquetes protegidos, esta app, el launcher y el teclado nunca se tocan.</item>
+        <item quantity="many">Se detendrán %1$d apps en ejecución de la lista en pantalla. Los paquetes protegidos, esta app, el launcher y el teclado nunca se tocan.</item>
+        <item quantity="other">Se detendrán %1$d apps en ejecución de la lista en pantalla. Los paquetes protegidos, esta app, el launcher y el teclado nunca se tocan.</item>
+    </plurals>
     <string name="closeall_confirm">Confirmar detener %1$d</string>
     <string name="closeall_done_title">Listo</string>
     <string name="closeall_done">Detenidas: %1$d · No detenidas: %2$d</string>
@@ -180,7 +188,11 @@
     <string name="batch_force_stop">Detener (%1$d)</string>
     <string name="selected_count">Seleccionados: %1$d</string>
     <string name="batch_title">Varios paquetes</string>
-    <string name="batch_body">Estos %1$d paquetes se cambiarán uno tras otro. Cada uno se revisa otra vez justo antes de tocarlo, y un paquete que el TV rechaza se salta y se explica. El lote solo se detiene en un cambio que deja algo para que vos decidás.</string>
+    <plurals name="batch_body">
+        <item quantity="one">Se cambiará solo %1$d paquete. Se revisa otra vez justo antes de tocarlo, y si el TV lo rechaza se salta y se explica. El lote solo se detiene en un cambio que deja algo para que vos decidás.</item>
+        <item quantity="many">Estos %1$d paquetes se cambiarán uno tras otro. Cada uno se revisa otra vez justo antes de tocarlo, y un paquete que el TV rechaza se salta y se explica. El lote solo se detiene en un cambio que deja algo para que vos decidás.</item>
+        <item quantity="other">Estos %1$d paquetes se cambiarán uno tras otro. Cada uno se revisa otra vez justo antes de tocarlo, y un paquete que el TV rechaza se salta y se explica. El lote solo se detiene en un cambio que deja algo para que vos decidás.</item>
+    </plurals>
     <string name="batch_skipped">Se dejan igual (%1$d):</string>
     <string name="batch_confirm">%1$s %2$d</string>
     <string name="batch_progress">%1$s: %2$d de %3$d…</string>
@@ -218,22 +230,54 @@
     <string name="overview_packages">Paquetes</string>
     <string name="overview_running">Apps activas</string>
     <string name="overview_health_stable">Estable</string>
-    <string name="overview_health_crashes">%1$d fallos</string>
+    <plurals name="overview_health_crashes">
+        <item quantity="one">%1$d fallo</item>
+        <item quantity="many">%1$d fallos</item>
+        <item quantity="other">%1$d fallos</item>
+    </plurals>
     <string name="action_refresh_title">Actualizar dispositivo</string>
     <string name="action_reconnect_title">Reconectar permisos</string>
     <string name="kicker_auth">Autorización de ADB</string>
     <string name="kicker_connection">Conexión</string>
-    <string name="packages_shown">%1$d apps mostradas</string>
-    <string name="packages_shown_all">%1$d paquetes mostrados</string>
-    <string name="processes_shown_apps">%1$d procesos · %2$d apps</string>
+    <plurals name="packages_shown">
+        <item quantity="one">%1$d app mostrada</item>
+        <item quantity="many">%1$d apps mostradas</item>
+        <item quantity="other">%1$d apps mostradas</item>
+    </plurals>
+    <plurals name="packages_shown_all">
+        <item quantity="one">%1$d paquete mostrado</item>
+        <item quantity="many">%1$d paquetes mostrados</item>
+        <item quantity="other">%1$d paquetes mostrados</item>
+    </plurals>
+    <string name="packages_shown_filtered">%1$s · %2$d paquetes en total</string>
+    <plurals name="count_processes">
+        <item quantity="one">%1$d proceso</item>
+        <item quantity="many">%1$d procesos</item>
+        <item quantity="other">%1$d procesos</item>
+    </plurals>
+    <plurals name="count_apps">
+        <item quantity="one">%1$d app</item>
+        <item quantity="many">%1$d apps</item>
+        <item quantity="other">%1$d apps</item>
+    </plurals>
+    <string name="processes_shown_apps">%1$s · %2$s</string>
+    <string name="processes_shown_filtered">%1$s · %2$s · %3$d procesos en total</string>
     <string name="process_not_closeable">No se puede cerrar</string>
-    <string name="matches_shown">%1$d coincidencias</string>
+    <plurals name="matches_shown">
+        <item quantity="one">%1$d coincidencia</item>
+        <item quantity="many">%1$d coincidencias</item>
+        <item quantity="other">%1$d coincidencias</item>
+    </plurals>
     <string name="search_processes_hint">Buscar app, proceso o paquete</string>
     <string name="status_running">Activo</string>
     <string name="status_available">Disponible</string>
     <string name="select_title">Seleccionar paquetes</string>
     <string name="select_subtitle">OK marca o desmarca. Los filtros siguen activos mientras seleccionas.</string>
-    <string name="select_summary">%1$d seleccionados de %2$d mostrados</string>
+    <plurals name="select_summary">
+        <item quantity="one">%1$d seleccionado de %2$d mostrados</item>
+        <item quantity="many">%1$d seleccionados de %2$d mostrados</item>
+        <item quantity="other">%1$d seleccionados de %2$d mostrados</item>
+    </plurals>
     <string name="detail_sub_normal">Las acciones se evalúan con la última lectura.</string>
     <string name="detail_sub_running">Paquete en ejecución · las acciones se evalúan en vivo.</string>
     <string name="detail_sub_disabled">Deshabilitado para el usuario 0 · reversible.</string>
@@ -275,8 +319,16 @@
     <string name="filters_count">Ajustes (%1$d)</string>
     <string name="filters_view">Vista</string>
     <string name="filters_categories">Categorías</string>
-    <string name="home_fact_packages">%1$d paquetes · %2$d en ejecución</string>
-    <string name="home_fact_processes">%1$d procesos</string>
+    <plurals name="home_fact_packages">
+        <item quantity="one">%1$d paquete · %2$d en ejecución</item>
+        <item quantity="many">%1$d paquetes · %2$d en ejecución</item>
+        <item quantity="other">%1$d paquetes · %2$d en ejecución</item>
+    </plurals>
+    <plurals name="home_fact_processes">
+        <item quantity="one">%1$d proceso</item>
+        <item quantity="many">%1$d procesos</item>
+        <item quantity="other">%1$d procesos</item>
+    </plurals>
     <string name="home_fact_health_free">%1$d MB libres</string>
     <string name="health_compare">Al inicio %1$s · %2$s %3$s</string>
     <string name="filters_visibility">Visibilidad</string>
@@ -320,7 +372,11 @@
     <string name="debloat_pill_untried">Sin probar</string>
     <string name="debloat_pill_restored">Deshecha</string>
     <string name="debloat_pill_may_land">Todavía puede llegar</string>
-    <string name="home_fact_debloat">%1$d sugeridas para esta TV</string>
+    <plurals name="home_fact_debloat">
+        <item quantity="one">%1$d sugerida para esta TV</item>
+        <item quantity="many">%1$d sugeridas para esta TV</item>
+        <item quantity="other">%1$d sugeridas para esta TV</item>
+    </plurals>
     <string name="home_fact_debloat_none">Ya está limpia</string>
     <string name="debloat_no_list">Todavía no hay una lista para esta TV</string>
     <string name="debloat_no_list_hint">Las listas son por modelo. Las de cleanyourtv cubren otras marcas.</string>
@@ -358,7 +414,7 @@
     <string name="debloat_nothing_here">Aquí no hay nada</string>
     <string name="debloat_run_none">Deshabilitar</string>
     <string name="debloat_enable_none">Habilitar</string>
-    <string name="debloat_summary">%1$d a deshabilitar · %2$d ya apagadas · %3$d protegidas</string>
+    <string name="debloat_summary">A deshabilitar: %1$d · Ya apagadas: %2$d · Protegidas: %3$d</string>
     <string name="debloat_tab_disable_note">Lo que esta lista recomienda apagar. Marcá lo que querés quitar.</string>
     <string name="debloat_tab_disabled_note">Ya apagadas. Marcá las que quieras volver a encender.</string>
     <string name="debloat_tab_disabled_clean_note">Tu TV ya está limpia. Marcá cualquiera de estas para encenderla otra vez.</string>
@@ -377,13 +433,31 @@
     <string name="debloat_restart_title">¿Se te olvidó una app?</string>
     <string name="debloat_restart_button">Volver a limpiar</string>
     <string name="debloat_pick_title">Elegí qué limpiar</string>
-    <string name="debloat_pick_subtitle">%1$d apps sugeridas para tu TV</string>
-    <string name="debloat_selected_count">%1$d seleccionadas</string>
+    <plurals name="debloat_pick_subtitle">
+        <item quantity="one">%1$d app sugerida para tu TV</item>
+        <item quantity="many">%1$d apps sugeridas para tu TV</item>
+        <item quantity="other">%1$d apps sugeridas para tu TV</item>
+    </plurals>
+    <plurals name="debloat_selected_count">
+        <item quantity="one">%1$d seleccionada</item>
+        <item quantity="many">%1$d seleccionadas</item>
+        <item quantity="other">%1$d seleccionadas</item>
+    </plurals>
     <string name="debloat_run_title">Limpiando tu TV</string>
     <string name="debloat_run_subtitle">Una por una, con las mismas revisiones de siempre</string>
-    <string name="debloat_result_hero">%1$d apps deshabilitadas</string>
+    <plurals name="debloat_result_hero">
+        <item quantity="one">%1$d app deshabilitada</item>
+        <item quantity="many">%1$d apps deshabilitadas</item>
+        <item quantity="other">%1$d apps deshabilitadas</item>
+    </plurals>
     <string name="debloat_result_note">Deshacelas ahora si algo se ve mal, o seguí adelante.</string>
-    <string name="debloat_confirm_title">Vas a deshabilitar %1$d apps</string>
+    <plurals name="debloat_confirm_title">
+        <item quantity="one">Vas a deshabilitar %1$d app</item>
+        <item quantity="many">Vas a deshabilitar %1$d apps</item>
+        <item quantity="other">Vas a deshabilitar %1$d apps</item>
+    </plurals>
+    <string name="debloat_confirm_more">y %1$d más</string>
+    <string name="debloat_pill_not_selected">Sin marcar</string>
     <string name="debloat_confirm_note">Cada una pasa por las mismas revisiones de siempre, y podés deshacerlas todas cuando termine.</string>
     <string name="debloat_wizard_pick">Elegir</string>
     <string name="debloat_wizard_confirm">Confirmar</string>

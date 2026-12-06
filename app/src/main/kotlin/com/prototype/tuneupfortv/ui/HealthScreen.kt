@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -129,7 +130,7 @@ private fun crashChange(crashes: Int?): Change? =
     when {
         crashes == null -> null
         crashes == 0 -> Change(stringResource(R.string.overview_health_stable), Tone.SUCCESS)
-        else -> Change(stringResource(R.string.overview_health_crashes, crashes), Tone.WARNING)
+        else -> Change(pluralStringResource(R.plurals.overview_health_crashes, crashes, crashes), Tone.WARNING)
     }
 
 private fun fraction(part: Long?, total: Long?): Float? = if (part == null || total == null || total <= 0L) null else (part.toFloat() / total).coerceIn(0f, 1f)

@@ -36,13 +36,16 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.prototype.tuneupfortv.R
 import com.prototype.tuneupfortv.device.DebloatEntry
+import com.prototype.tuneupfortv.safety.DebloatCounts
 import com.prototype.tuneupfortv.safety.DebloatEntryState
 import com.prototype.tuneupfortv.device.DebloatList
 import com.prototype.tuneupfortv.device.DebloatLists
@@ -146,7 +149,10 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
         else -> DebloatView.TABS
     }
     val inAssistant = ui.wizard != null
-    val willDisable = entryStates.values.count { it == DebloatEntryState.WILL_DISABLE }
+    // What the list suggests and the TV can disable: Home's number. The screen reader and optional rows are not in it.
+    val suggestedCount = DebloatCounts.suggested(list.entries, entryStates)
+    // Any row that can be ticked at all, suggested or not: it decides whether the tab has a tick column.
+    val anyToDisable =entryStates.values.any { it == DebloatEntryState.WILL_DISABLE }
     val protectedCount = entryStates.values.count { it == DebloatEntryState.PROTECTED }
     val alreadyOff = packageIds.filter { entryStates[it] == DebloatEntryState.ALREADY_DISABLED }
     // Which of the disabled ones the TV lets the app switch back on (the system's own disables are not its to undo).
@@ -154,8 +160,8 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
         BatchPlanner.plan(ActionKind.RESTORE, alreadyOff.toSet(), connected.snapshot.packages, connected.classifications, emptySet()).runnable.toSet()
     }
     // The first step of the assistant is the "to disable" list; the tabs only exist once it is over.
-    val tab = if (view == DebloatView.PICK || view == DebloatView.CONFIRM) DebloatTab.TO_DISABLE else ui.tab ?: if (willDisable > 0) DebloatTab.TO_DISABLE else DebloatTab.DISABLED
-    val alreadyClean = step == DebloatStep.READY && willDisable == 0
+    val tab = if (view == DebloatView.PICK || view == DebloatView.CONFIRM) DebloatTab.TO_DISABLE else ui.tab ?: if (suggestedCount > 0) DebloatTab.TO_DISABLE else DebloatTab.DISABLED
+    val alreadyClean = step == DebloatStep.READY && suggestedCount == 0
 
     // Before a run: the packages of the tab being looked at. After it: what was tried.
     val lines = remember(list, entryStates, ui.statuses, step, tab) {
@@ -178,11 +184,13 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
             }
         }
     }
-    val tickedToRun = ui.chosen.count { entryStates[it] == DebloatEntryState.WILL_DISABLE }
+    // The ticked rows in list order: the count, the footer, the header and the names in the confirmation all come from here.
+    val tickedIds = packageIds.filter { it in ui.chosen && entryStates[it] == DebloatEntryState.WILL_DISABLE }
+    val tickedToRun = tickedIds.size
     val tickedToEnable = ui.chosenEnable.count { it in enableable }
     // The tick column only exists where something in the tab can be ticked: an empty slot would be a hole.
     val tabHasTicks = step == DebloatStep.READY && when (tab) {
-        DebloatTab.TO_DISABLE -> willDisable > 0
+        DebloatTab.TO_DISABLE -> anyToDisable
         DebloatTab.DISABLED -> alreadyOff.any { it in enableable }
         DebloatTab.PROTECTED -> false
     }
@@ -208,7 +216,7 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
         )
         DebloatStep.READY -> stringResource(
             R.string.debloat_summary,
-            willDisable,
+            tickedToRun,
             entryStates.values.count { it == DebloatEntryState.ALREADY_DISABLED },
             protectedCount,
         )
@@ -320,14 +328,14 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
             // The list can be looked at by what each package is. These are tabs, not buttons: the action is in the strip below.
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.vp), horizontalArrangement = Arrangement.spacedBy(8.vp), verticalAlignment = Alignment.CenterVertically) {
                 val tabModifier = Modifier.weight(1f).focusProperties { if (hasButton) down = actionRequester }
-                DebloatTabItem(stringResource(R.string.debloat_tab_disable, willDisable), tab == DebloatTab.TO_DISABLE, tabModifier) { actions.selectDebloatTab(DebloatTab.TO_DISABLE) }
+                DebloatTabItem(stringResource(R.string.debloat_tab_disable, tickedToRun), tab == DebloatTab.TO_DISABLE, tabModifier) { actions.selectDebloatTab(DebloatTab.TO_DISABLE) }
                 DebloatTabItem(stringResource(R.string.debloat_tab_disabled, alreadyOff.size), tab == DebloatTab.DISABLED, tabModifier) { actions.selectDebloatTab(DebloatTab.DISABLED) }
                 DebloatTabItem(stringResource(R.string.debloat_tab_protected, protectedCount), tab == DebloatTab.PROTECTED, tabModifier) { actions.selectDebloatTab(DebloatTab.PROTECTED) }
             }
         }
         // What this step is about: a title and a sentence, or the result of the run.
         when (view) {
-            DebloatView.PICK -> WizardTitle(stringResource(R.string.debloat_pick_title), stringResource(R.string.debloat_pick_subtitle, willDisable))
+            DebloatView.PICK -> WizardTitle(stringResource(R.string.debloat_pick_title), pluralStringResource(R.plurals.debloat_pick_subtitle, suggestedCount, suggestedCount))
             DebloatView.RUN -> WizardTitle(stringResource(R.string.debloat_run_title), stringResource(R.string.debloat_run_subtitle))
             DebloatView.RESULT ->
                 if (step == DebloatStep.STOPPED) {
@@ -357,7 +365,7 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
         if (view == DebloatView.LAUNCHER) {
             LauncherPanel(state, connected, actions)
         } else if (view == DebloatView.CONFIRM) {
-            ConfirmPanel(tickedToRun, actions)
+            ConfirmPanel(tickedIds, actions)
         } else {
             // In the assistant the list is a card; its action is a bar fixed below it, so it never scrolls out of sight.
             // The card only paints its background: clipping it would cut the focused row, which grows and glows past its edges.
@@ -412,7 +420,7 @@ internal fun DebloatScreen(state: AppUiState, connected: SessionState.Connected,
             }
             // The action of the step, fixed below the card so it never scrolls out of sight (the launcher step has its own).
             if (inAssistant && (view == DebloatView.PICK || view == DebloatView.RESULT)) {
-                WizardBar(if (view == DebloatView.PICK) stringResource(R.string.debloat_selected_count, tickedToRun) else null) { actionButtons() }
+                WizardBar(if (view == DebloatView.PICK) pluralStringResource(R.plurals.debloat_selected_count, tickedToRun, tickedToRun) else null) { actionButtons() }
             }
         }
     }
@@ -474,7 +482,7 @@ private fun ResultHero(count: Int) {
             Icon(Glyphs.Check, contentDescription = null, tint = palette.onAccent, modifier = Modifier.size(34.vp))
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.vp)) {
-            Text(stringResource(R.string.debloat_result_hero, count), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = palette.text)
+            Text(pluralStringResource(R.plurals.debloat_result_hero, count, count), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = palette.text)
             Text(stringResource(R.string.debloat_result_note), style = subtitleStyle(), color = palette.muted)
         }
     }
@@ -503,16 +511,25 @@ private fun RestartCard(actions: AppActions) {
     }
 }
 
+/** How many app names the confirmation lists before saying "and N more". */
+private const val CONFIRM_NAMES = 12
+
 /** The confirmation, in a step of its own: what is about to happen, and a way back that has the focus. */
 @Composable
-private fun ColumnScope.ConfirmPanel(count: Int, actions: AppActions) {
+private fun ColumnScope.ConfirmPanel(packageIds: List<String>, actions: AppActions) {
     val palette = TuneupTheme.colors
+    val count = packageIds.size
+    // The names are already read for the list behind this step; a package not read yet shows by its id.
+    val icons = LocalAppIcons.current
+    val (shownNames, hiddenCount) = DebloatCounts.preview(packageIds.map { icons.peek(it)?.label ?: it }, CONFIRM_NAMES)
+    val names = shownNames.joinToString(", ") + if (hiddenCount > 0) " " + stringResource(R.string.debloat_confirm_more, hiddenCount) else ""
     Column(
         Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.vp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(stringResource(R.string.debloat_confirm_title, count), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = palette.text)
+        Text(pluralStringResource(R.plurals.debloat_confirm_title, count, count), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = palette.text)
+        Text(names, style = MaterialTheme.typography.titleMedium, color = palette.text, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.vp))
         Text(stringResource(R.string.debloat_confirm_note), style = subtitleStyle(), color = palette.muted, modifier = Modifier.padding(top = 12.vp))
         Row(Modifier.padding(top = 32.vp), horizontalArrangement = Arrangement.spacedBy(16.vp)) {
             // The safe choice has the focus: a stray center press goes back instead of changing the TV.
@@ -566,7 +583,7 @@ private fun DebloatRow(
                 if (reason != null) Text(reason, style = subtitleStyle(), color = palette.danger, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 else if (note != null) Text(note, style = subtitleStyle(), color = palette.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            StatePill(entryState, status)
+            StatePill(entryState, status, ticked)
         }
     }
 }
@@ -584,7 +601,7 @@ private fun StepMark(status: StepStatus?) {
 }
 
 @Composable
-private fun StatePill(entryState: DebloatEntryState, status: StepStatus?) {
+private fun StatePill(entryState: DebloatEntryState, status: StepStatus?, ticked: Boolean) {
     val (text, kind) = when (status) {
         StepStatus.Pending -> stringResource(R.string.debloat_pill_waiting) to BadgeKind.NEUTRAL
         StepStatus.Working -> stringResource(R.string.debloat_pill_working) to BadgeKind.RUNNING
@@ -595,7 +612,10 @@ private fun StatePill(entryState: DebloatEntryState, status: StepStatus?) {
         StepStatus.Restored -> stringResource(R.string.debloat_pill_restored) to BadgeKind.SUCCESS
         StepStatus.MayLand -> stringResource(R.string.debloat_pill_may_land) to BadgeKind.WARNING
         null -> when (entryState) {
-            DebloatEntryState.WILL_DISABLE -> stringResource(R.string.debloat_pill_will) to BadgeKind.WARNING
+            // A row that is not ticked will not be disabled: it must not say so.
+            DebloatEntryState.WILL_DISABLE ->
+                if (DebloatCounts.showsWillDisable(entryState, ticked)) stringResource(R.string.debloat_pill_will) to BadgeKind.WARNING
+                else stringResource(R.string.debloat_pill_not_selected) to BadgeKind.NEUTRAL
             DebloatEntryState.ALREADY_DISABLED -> stringResource(R.string.debloat_pill_already) to BadgeKind.DISABLED
             DebloatEntryState.NOT_ON_TV -> stringResource(R.string.debloat_pill_absent) to BadgeKind.NEUTRAL
             DebloatEntryState.PROTECTED -> ("◆ " + stringResource(R.string.debloat_pill_protected)) to BadgeKind.PROTECTED

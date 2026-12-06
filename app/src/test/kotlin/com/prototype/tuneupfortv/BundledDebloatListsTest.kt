@@ -48,6 +48,32 @@ class BundledDebloatListsTest {
         }
     }
 
+    private fun parsed(fileName: String) = checkNotNull(DebloatLists.parse(fileName, File(listsDirectory, "$fileName.txt").readText()))
+
+    private fun groupOf(fileName: String, packageId: String): String =
+        parsed(fileName).groups.single { group -> group.entries.any { it.packageId == packageId } }.name
+
+    @Test
+    fun noGroupTitleOfAnyBundledListIsLongerThanTwoHundredCharacters() {
+        for (file in listsDirectory.listFiles { file -> file.name.endsWith(".txt") }!!) {
+            val list = checkNotNull(DebloatLists.parse(file.name.removeSuffix(".txt"), file.readText()))
+            list.groups.forEach { assertTrue("${file.name}: ${it.name}", it.name.length <= 200) }
+        }
+    }
+
+    @Test
+    fun theSentenceThatWasCutInTheChromecastListIsWhole() {
+        assertEquals(
+            "The next four are Privacy Sandbox / federated-learning Mainline modules: worked here, re-enable if the Play Store or Assistant misbehave.",
+            groupOf("google-chromecast-gtv-4k", "com.google.android.federatedcompute"),
+        )
+    }
+
+    @Test
+    fun aLongNoteInTheOnnListKeepsOnlyItsFirstSentence() {
+        assertEquals("Privacy Sandbox / federated learning.", groupOf("onn-4k-plus-2025", "com.android.adservices.api"))
+    }
+
     @Test
     fun theOwnListIsThereAndIsNotInTheManifest() {
         assertTrue(File(listsDirectory, "${DebloatLists.OWN_BF1}.txt").isFile)
