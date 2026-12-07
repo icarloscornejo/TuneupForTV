@@ -555,7 +555,7 @@
     <string name="speed_again">Probar de nuevo</string>
     <string name="speed_try_with">Probar con %1$s</string>
     <string name="speed_service">Servicio: %1$s</string>
-    <string name="speed_consent_text">Esta prueba la hace M-Lab (Measurement Lab). M-Lab publica como datos abiertos los resultados de cada prueba, incluida tu dirección IP. No se envía nada a M-Lab si no aceptás. Política de privacidad: measurementlab.net/privacy</string>
+    <string name="speed_consent_text">Esta prueba la hace M-Lab (Measurement Lab).\n• Los resultados se publican como datos abiertos.\n• Incluyen tu dirección IP.\n• No se envía nada si no aceptás.\nPolítica de privacidad: measurementlab.net/privacy</string>
     <string name="speed_consent_accept">Aceptar</string>
     <string name="speed_consent_decline">Rechazar</string>
     <string name="speed_consent_yes">Consentimiento M-Lab: sí</string>
