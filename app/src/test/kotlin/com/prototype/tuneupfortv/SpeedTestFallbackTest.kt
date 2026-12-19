@@ -10,21 +10,13 @@ import org.junit.Test
 
 class SpeedTestFallbackTest {
     @Test
-    fun theNextBackendFollowsTheDeclaredOrderNotTheListOrder() {
+    fun theNextBackendFollowsTheDeclaredOrderSkipsMissingOnesAndTheLastHasNoFallback() {
         val available = listOf(FAST, CLOUDFLARE, MLAB)
 
         assertEquals(MLAB, nextBackend(CLOUDFLARE, available))
         assertEquals(FAST, nextBackend(MLAB, available))
         assertNull(nextBackend(FAST, available))
-    }
-
-    @Test
-    fun aMissingBackendIsSkipped() {
         assertEquals(FAST, nextBackend(CLOUDFLARE, listOf(CLOUDFLARE, FAST)))
-    }
-
-    @Test
-    fun theOnlyBackendHasNoFallback() {
         assertNull(nextBackend(CLOUDFLARE, listOf(CLOUDFLARE)))
     }
 }

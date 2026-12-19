@@ -41,12 +41,16 @@ class DadbClientLifecycleTest {
     }
 
     @Test
-    fun theWatchdogClosingABlockedReadIsATimeoutNotACrash() {
-        val client = DadbAdbClient { blockingDadb() }
-        val error = assertThrows(DeviceException::class.java) {
-            runBlocking { client.shell(Commands.readDevice(), 100.milliseconds) }
+    fun theWatchdogClosingABlockedReadIsATimeoutNotACrashAndTheClientOpensANewConnectionAfterIt() {
+        var opened = 0
+        val client = DadbAdbClient { opened++; blockingDadb() }
+        repeat(2) {
+            val error = assertThrows(DeviceException::class.java) {
+                runBlocking { client.shell(Commands.readDevice(), 100.milliseconds) }
+            }
+            assertEquals(DeviceFailure.Timeout, error.failure)
         }
-        assertEquals(DeviceFailure.Timeout, error.failure)
+        assertEquals(2, opened)
     }
 
     @Test
@@ -66,17 +70,6 @@ class DadbClientLifecycleTest {
         assertTrue("got $failure", failure is DeviceFailure.Other)
     }
 
-    @Test
-    fun theClientOpensANewConnectionAfterAFailure() {
-        var opened = 0
-        val client = DadbAdbClient { opened++; blockingDadb() }
-        repeat(2) {
-            assertThrows(DeviceException::class.java) {
-                runBlocking { client.shell(Commands.readDevice(), 50.milliseconds) }
-            }
-        }
-        assertEquals(2, opened)
-    }
 }
 
 /** The file transfer of the launcher swap: checked on the same connection that receives it. */
@@ -98,28 +91,24 @@ class DadbPushTest {
         } as Dadb
 
     @Test
-    fun theFileIsWrittenOnlyWhenTheDeviceOnThatConnectionHasTheExpectedSerial() {
+    fun theFileIsWrittenOnlyWhenTheDeviceOnThatConnectionHasTheExpectedSerialAndARefusedWriteIsAnError() {
         val pushes = mutableListOf<String>()
         val client = DadbAdbClient { dadb("FAKE0001", pushes) }
         val result = runBlocking { client.push(ByteArray(3), "/data/local/tmp/x.apk", serial, 5.seconds) }
         assertEquals(com.prototype.tuneupfortv.adb.PushResult.PUSHED, result)
         assertEquals(listOf("/data/local/tmp/x.apk"), pushes)
-    }
 
-    @Test
-    fun anotherDeviceAnsweringGetsNothingWritten() {
-        val pushes = mutableListOf<String>()
-        val client = DadbAdbClient { dadb("OTHER", pushes) }
-        val result = runBlocking { client.push(ByteArray(3), "/data/local/tmp/x.apk", serial, 5.seconds) }
-        assertEquals(com.prototype.tuneupfortv.adb.PushResult.IDENTITY_MISMATCH, result)
-        assertTrue(pushes.isEmpty())
-    }
+        val otherPushes = mutableListOf<String>()
+        val other = DadbAdbClient { dadb("OTHER", otherPushes) }
+        assertEquals(
+            com.prototype.tuneupfortv.adb.PushResult.IDENTITY_MISMATCH,
+            runBlocking { other.push(ByteArray(3), "/data/local/tmp/x.apk", serial, 5.seconds) },
+        )
+        assertTrue(otherPushes.isEmpty())
 
-    @Test
-    fun aWriteTheDeviceRefusesIsAnErrorNotASuccess() {
-        val client = DadbAdbClient { dadb("FAKE0001", mutableListOf()) { dadb.SyncResult.Failure("no space left") } }
+        val refusing = DadbAdbClient { dadb("FAKE0001", mutableListOf()) { dadb.SyncResult.Failure("no space left") } }
         val error = assertThrows(DeviceException::class.java) {
-            runBlocking { client.push(ByteArray(3), "/data/local/tmp/x.apk", serial, 5.seconds) }
+            runBlocking { refusing.push(ByteArray(3), "/data/local/tmp/x.apk", serial, 5.seconds) }
         }
         assertTrue(error.failure is DeviceFailure.Other)
     }

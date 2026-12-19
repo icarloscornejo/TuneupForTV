@@ -56,7 +56,7 @@ class LauncherScopeTest {
         (LauncherScope.evaluate(reading, existing, 10001L) as ScopeResult.Rejected).problem
 
     @Test
-    fun aStockHomeIsReplacedAndTheSetupAppGoesBeforeIt() {
+    fun aStockOrChooserHomeIsReplacedInOrderAndAUsersLauncherIsKept() {
         val plan = plan(reading())
         assertEquals(stock, plan.stockToDisable)
         assertEquals("$stock/.MainActivity", plan.homeComponent)
@@ -66,10 +66,8 @@ class LauncherScopeTest {
         assertTrue(steps.indexOf(SwapStep.STOCK) < steps.indexOf(SwapStep.HOME))
         assertTrue(steps.indexOf(SwapStep.SCREENSAVER) < steps.indexOf(SwapStep.DREAMX))
         assertEquals(SwapStep.HOME, steps.filter { it == SwapStep.HOME }.single())
-    }
 
-    @Test
-    fun theChooserIsAcceptedWithExactlyOneStockLauncher() {
+        // The chooser is accepted with exactly one stock launcher.
         val chooser = "android/com.android.internal.app.ResolverActivity"
         assertEquals(stock, plan(reading(home = chooser)).stockToDisable)
         assertNull(plan(reading(home = chooser)).homeComponent)
@@ -78,71 +76,46 @@ class LauncherScopeTest {
             ScopeProblem.SEVERAL_STOCK,
             problem(reading(home = chooser, candidates = setOf(stock, "com.google.android.tvlauncher"))),
         )
+
+        val own = plan(reading(home = "com.gathin.tvhome/.MainActivity", candidates = setOf(stock, "com.gathin.tvhome")))
+        assertNull(own.stockToDisable)
+        assertEquals("com.gathin.tvhome/.MainActivity", own.homeComponent)
+        assertFalse(SwapStep.STOCK in own.steps)
     }
 
     @Test
-    fun aLauncherOfTheUserIsKeptAndOnlyHomeMoves() {
-        val plan = plan(reading(home = "com.gathin.tvhome/.MainActivity", candidates = setOf(stock, "com.gathin.tvhome")))
-        assertNull(plan.stockToDisable)
-        assertEquals("com.gathin.tvhome/.MainActivity", plan.homeComponent)
-        assertFalse(SwapStep.STOCK in plan.steps)
-    }
-
-    @Test
-    fun anUnknownLauncherThatCouldTakeHomeStopsEverythingBeforeTheFirstChange() {
+    fun aTvThatCouldBeBrokenIsRefusedBeforeTheFirstChange() {
         assertEquals(ScopeProblem.UNKNOWN_HOME_CANDIDATE, problem(reading(candidates = setOf(stock, "com.duokan.factorytest"))))
-    }
-
-    @Test
-    fun anotherStockLauncherThatWouldWinOnPriorityIsRefused() {
         assertEquals(ScopeProblem.ANOTHER_STOCK_ENABLED, problem(reading(candidates = setOf(stock, "com.google.android.tvlauncher"))))
-    }
-
-    @Test
-    fun aHomeThatAlreadyIsLightLauncherOnlyOffersAnUpdate() {
-        val plan = plan(reading(home = "${LauncherPackages.LIGHT}/.MainActivity", candidates = setOf(LauncherPackages.LIGHT), light = enabled, lightVersion = 10000L))
-        assertTrue(plan.updateOnly && plan.install)
-        assertEquals(listOf(SwapStep.INSTALL, SwapStep.PERMISSIONS, SwapStep.COMPILE, SwapStep.HOME), plan.steps)
-        assertNull(plan.stockToDisable)
-        val current = plan(reading(home = "${LauncherPackages.LIGHT}/.MainActivity", candidates = setOf(LauncherPackages.LIGHT), light = enabled, lightVersion = 10001L))
-        assertTrue(current.isUpToDate)
-    }
-
-    @Test
-    fun aNewerInstalledVersionIsNeverReplaced() {
-        assertFalse(plan(reading(light = enabled, lightVersion = 10500L)).install)
-    }
-
-    @Test
-    fun aLauncherThatIsInstalledButOffIsEnabledBeforeAnythingIsTurnedOff() {
-        val plan = plan(reading(light = disabled, lightVersion = 10001L))
-        assertTrue(plan.enable && !plan.install)
-        assertTrue(plan.steps.indexOf(SwapStep.ENABLE) < plan.steps.indexOf(SwapStep.SETUPWRAITH))
-    }
-
-    @Test
-    fun aScreensaverThatCannotBeWrittenBackIsRefused() {
         assertEquals(ScopeProblem.SCREENSAVER_NOT_SUPPORTED, problem(reading(screensaver = "com.x/.Y\$Z")))
-        assertEquals("a.b/.C,d.e/.F", plan(reading(screensaver = "a.b/.C,d.e/.F")).let { "a.b/.C,d.e/.F" })
-    }
 
-    @Test
-    fun aTvThatUninstallsAddedLaunchersAtEveryStartIsRefusedWhateverTheSwapWouldDo() {
+        // A TV that uninstalls added launchers at every start is refused whatever the swap would do.
         val remover = "com.nes.coreservice"
         assertEquals(ScopeProblem.HOME_REMOVER, problem(reading().copy(homeRemover = remover)))
-        // Also an update of a launcher that is already Home, and a swap that is already on record.
         assertEquals(ScopeProblem.HOME_REMOVER, problem(reading(home = "${LauncherPackages.LIGHT}/.MainActivity").copy(homeRemover = remover)))
         val record = SwapRecord(updateOnly = false, homeComponent = "$stock/.MainActivity", screensaver = null, packages = emptyMap())
         assertEquals(ScopeProblem.HOME_REMOVER, problem(reading().copy(homeRemover = remover), existing = record))
-        // A product that could not be read is not exempt.
         assertEquals(ScopeProblem.HOME_REMOVER, problem(reading().copy(homeRemover = remover, product = null)))
         assertEquals(ScopeProblem.HOME_REMOVER, problem(reading().copy(homeRemover = remover, product = "SEI600NK4")))
+        // The Nokia 8010 keeps an added launcher, so it is not refused.
+        assertEquals(stock, plan(reading().copy(homeRemover = remover, product = "SEI804NK")).stockToDisable)
+        assertEquals(stock, plan(reading().copy(homeRemover = null, product = "BRAVIA_BF1_4K_M_A")).stockToDisable)
     }
 
     @Test
-    fun theNokia8010KeepsAnAddedLauncherSoItIsNotRefused() {
-        assertTrue(plan(reading().copy(homeRemover = "com.nes.coreservice", product = "SEI804NK")).stockToDisable == stock)
-        assertTrue(plan(reading().copy(homeRemover = null, product = "BRAVIA_BF1_4K_M_A")).stockToDisable == stock)
+    fun anInstalledLauncherIsOnlyUpdatedEnabledOrLeftAloneNeverDowngraded() {
+        val lightHome = "${LauncherPackages.LIGHT}/.MainActivity"
+        val update = plan(reading(home = lightHome, candidates = setOf(LauncherPackages.LIGHT), light = enabled, lightVersion = 10000L))
+        assertTrue(update.updateOnly && update.install)
+        assertEquals(listOf(SwapStep.INSTALL, SwapStep.PERMISSIONS, SwapStep.COMPILE, SwapStep.HOME), update.steps)
+        assertNull(update.stockToDisable)
+        assertTrue(plan(reading(home = lightHome, candidates = setOf(LauncherPackages.LIGHT), light = enabled, lightVersion = 10001L)).isUpToDate)
+
+        assertFalse(plan(reading(light = enabled, lightVersion = 10500L)).install)
+
+        val off = plan(reading(light = disabled, lightVersion = 10001L))
+        assertTrue(off.enable && !off.install)
+        assertTrue(off.steps.indexOf(SwapStep.ENABLE) < off.steps.indexOf(SwapStep.SETUPWRAITH))
     }
 
     @Test

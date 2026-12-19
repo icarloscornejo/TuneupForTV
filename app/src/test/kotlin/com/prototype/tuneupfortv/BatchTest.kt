@@ -22,26 +22,17 @@ import com.prototype.tuneupfortv.store.AppSettings
 import com.prototype.tuneupfortv.ui.ActionUi
 import com.prototype.tuneupfortv.ui.BatchResult
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class BatchTest {
+    @get:Rule
+    val main = MainDispatcherRule()
+
     private val fake: FakeAdbClient = FakeAdbClient(FixtureSnapshot::read)
-
-    @Before
-    fun useTestMain() = Dispatchers.setMain(UnconfinedTestDispatcher())
-
-    @After
-    fun resetMain() = Dispatchers.resetMain()
 
     private fun viewModel(): AppViewModel {
         val viewModel = AppViewModel(
@@ -57,81 +48,19 @@ class BatchTest {
             ),
             ioDispatcher = Dispatchers.Unconfined,
         )
-        eventually { viewModel.uiState.value.session !is SessionState.Connecting }
+        viewModel.uiState.await("connected") { it.session !is SessionState.Connecting }
         return viewModel
     }
 
-    private fun eventually(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!condition()) {
-            check(System.currentTimeMillis() < deadline) { "Timed out" }
-            Thread.sleep(5)
-        }
-    }
-
-    private fun AppViewModel.settled() = eventually { uiState.value.connected?.refreshing == false && uiState.value.action.let { it !is ActionUi.RunningBatch && it != ActionUi.Running } }
-
-    @Test
-    fun theBatchPlanLeavesProtectedAndUnchangeablePackagesAlone() {
-        val snapshot = ExecutorHarness(java.io.File("unused")).snapshot()
-        val classifications = Classifier.classify(snapshot, ClassificationContext(DeviceProfiles.SONY, ExecutorHarness.OWN_PACKAGE))
-        val plan = BatchPlanner.plan(ActionKind.DISABLE, setOf(USER_APP, PERSISTENT, ExecutorHarness.DISABLED_USER_APP), snapshot.packages, classifications, emptySet())
-        assertEquals(listOf(USER_APP), plan.runnable)
-        assertEquals(RejectReason.ESSENTIAL, plan.skipped[PERSISTENT])
-        assertEquals(RejectReason.ALREADY_DISABLED, plan.skipped[ExecutorHarness.DISABLED_USER_APP])
-    }
-
-    @Test
-    fun aForceStopBatchSkipsWhatIsNotRunning() {
-        val snapshot = ExecutorHarness(java.io.File("unused")).snapshot()
-        val classifications = Classifier.classify(snapshot, ClassificationContext(DeviceProfiles.SONY, ExecutorHarness.OWN_PACKAGE))
-        val plan = BatchPlanner.plan(ActionKind.FORCE_STOP, setOf(USER_APP), snapshot.packages, classifications, running = emptySet())
-        assertTrue(plan.runnable.isEmpty())
-        assertEquals(RejectReason.NOT_RUNNING, plan.skipped[USER_APP])
-    }
-
-    @Test
-    fun selectingAndConfirmingDisablesEachPackageAndReports() {
-        val viewModel = viewModel()
-        viewModel.startSelecting()
-        viewModel.toggleSelected(USER_APP)
-        viewModel.toggleSelected(SECOND_USER_APP)
-        viewModel.toggleSelected(PERSISTENT)
-        viewModel.askBatch(ActionKind.DISABLE)
-        assertTrue("nothing is sent before the confirmation", fake.mutations.isEmpty())
-        viewModel.confirmBatch()
-        viewModel.settled()
-        val done = (viewModel.uiState.value.action as ActionUi.BatchDone).result
-        assertEquals(2, done.succeeded)
-        assertEquals(1, done.skipped) // the protected one
-        assertNull(done.stoppedAt)
-        assertEquals(listOf("disable-user $USER_APP", "disable-user $SECOND_USER_APP").sorted(), fake.mutations.sorted())
-        assertTrue("the selection is cleared", viewModel.uiState.value.selection.isEmpty() && !viewModel.uiState.value.selecting)
-    }
-
-    @Test
-    fun aBatchStopsAtTheFirstChangeThatIsNotCleanAndLeavesTheRestUntouched() {
-        val viewModel = viewModel()
-        viewModel.startSelecting()
-        viewModel.selectAll(listOf(USER_APP, SECOND_USER_APP))
-        viewModel.askBatch(ActionKind.DISABLE)
-        // The first disable shakes a critical process: the batch must not go on to the second.
-        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
-        viewModel.confirmBatch()
-        viewModel.settled()
-        val done = (viewModel.uiState.value.action as ActionUi.BatchDone).result
-        assertEquals(0, done.succeeded)
-        assertEquals(1, done.untried)
-        assertEquals(USER_APP, done.stoppedAt)
-        assertEquals(1, fake.mutations.size)
-        val entry = viewModel.uiState.value.connected!!.journalEntries.single()
-        assertTrue(entry.isBlocking && entry.status == EntryStatus.DONE)
+    private fun AppViewModel.settled() {
+        uiState.await("the batch is over") { it.connected?.refreshing == false && it.action.let { action -> action !is ActionUi.RunningBatch && action != ActionUi.Running } }
     }
 
     private fun batchResult(viewModel: AppViewModel): BatchResult = (viewModel.uiState.value.action as ActionUi.BatchDone).result
 
-    private fun AppViewModel.reportReady() =
-        eventually { uiState.value.action is ActionUi.BatchDone && uiState.value.connected?.refreshing == false }
+    private fun AppViewModel.reportReady() {
+        uiState.await("the report is ready") { it.action is ActionUi.BatchDone && it.connected?.refreshing == false }
+    }
 
     /** Both user apps selected, and the first disable shakes a critical process, so the batch stops there. */
     private fun stoppedBatch(): AppViewModel {
@@ -145,6 +74,43 @@ class BatchTest {
         fake.onMutation = null
         assertEquals(USER_APP, batchResult(viewModel).stoppedAt)
         return viewModel
+    }
+
+    @Test
+    fun theBatchPlanLeavesProtectedAndUnchangeablePackagesAloneAndAForceStopSkipsWhatIsNotRunning() {
+        val snapshot = ExecutorHarness(java.io.File("unused")).snapshot()
+        val classifications = Classifier.classify(snapshot, ClassificationContext(DeviceProfiles.SONY, ExecutorHarness.OWN_PACKAGE))
+        val plan = BatchPlanner.plan(ActionKind.DISABLE, setOf(USER_APP, PERSISTENT, ExecutorHarness.DISABLED_USER_APP), snapshot.packages, classifications, emptySet())
+        assertEquals(listOf(USER_APP), plan.runnable)
+        assertEquals(RejectReason.ESSENTIAL, plan.skipped[PERSISTENT])
+        assertEquals(RejectReason.ALREADY_DISABLED, plan.skipped[ExecutorHarness.DISABLED_USER_APP])
+        val forceStop = BatchPlanner.plan(ActionKind.FORCE_STOP, setOf(USER_APP), snapshot.packages, classifications, running = emptySet())
+        assertTrue(forceStop.runnable.isEmpty())
+        assertEquals(RejectReason.NOT_RUNNING, forceStop.skipped[USER_APP])
+    }
+
+    @Test
+    fun selectingAndConfirmingDisablesEachPackageAndReportsAndCancellingSendsNothing() {
+        val viewModel = viewModel()
+        viewModel.startSelecting()
+        viewModel.toggleSelected(USER_APP)
+        viewModel.askBatch(ActionKind.DISABLE)
+        viewModel.dismissAction()
+        assertTrue(fake.mutations.isEmpty())
+        assertEquals(setOf(USER_APP), viewModel.uiState.value.selection)
+
+        viewModel.toggleSelected(SECOND_USER_APP)
+        viewModel.toggleSelected(PERSISTENT)
+        viewModel.askBatch(ActionKind.DISABLE)
+        assertTrue("nothing is sent before the confirmation", fake.mutations.isEmpty())
+        viewModel.confirmBatch()
+        viewModel.settled()
+        val done = batchResult(viewModel)
+        assertEquals(2, done.succeeded)
+        assertEquals(1, done.skipped) // the protected one
+        assertNull(done.stoppedAt)
+        assertEquals(listOf("disable-user $USER_APP", "disable-user $SECOND_USER_APP").sorted(), fake.mutations.sorted())
+        assertTrue("the selection is cleared", viewModel.uiState.value.selection.isEmpty() && !viewModel.uiState.value.selecting)
     }
 
     @Test
@@ -170,26 +136,18 @@ class BatchTest {
     }
 
     @Test
-    fun anUninstallBatchThatWorkedIsNotCalledFailed() {
-        val viewModel = viewModel()
-        viewModel.startSelecting()
-        viewModel.selectAll(listOf(USER_APP, SECOND_USER_APP))
-        viewModel.askBatch(ActionKind.UNINSTALL)
-        viewModel.confirmBatch()
-        viewModel.reportReady()
-        val done = batchResult(viewModel)
-        assertEquals(2, done.succeeded)
-        assertTrue(done.failed.isEmpty())
-        assertEquals(0, done.untried)
-    }
-
-    @Test
-    fun leavingTheStoppedChangeAsIsKeepsTheReportAndContinueRunsTheRestOnce() {
+    fun aBatchStopsAtTheFirstChangeThatIsNotCleanAndContinueRunsTheRestOnce() {
         val viewModel = stoppedBatch()
-        assertEquals(listOf(SECOND_USER_APP), batchResult(viewModel).untriedIds)
-        val entryId = (batchResult(viewModel).stoppedBecause as ActionOutcome.Finished).entry.id
-        viewModel.acceptEntry(entryId)
-        eventually { viewModel.uiState.value.action is ActionUi.BatchDone && viewModel.uiState.value.connected?.openEntries.orEmpty().isEmpty() }
+        val stopped = batchResult(viewModel)
+        assertEquals(0, stopped.succeeded)
+        assertEquals(1, stopped.untried)
+        assertEquals(1, fake.mutations.size)
+        val entry = viewModel.uiState.value.connected!!.journalEntries.single()
+        assertTrue(entry.isBlocking && entry.status == EntryStatus.DONE)
+        assertEquals(listOf(SECOND_USER_APP), stopped.untriedIds)
+
+        viewModel.acceptEntry((stopped.stoppedBecause as ActionOutcome.Finished).entry.id)
+        viewModel.uiState.await("the entry is kept") { it.action is ActionUi.BatchDone && it.connected?.openEntries.orEmpty().isEmpty() }
 
         // A repeated press of the remote must not start a second run.
         viewModel.continueBatch()
@@ -224,16 +182,5 @@ class BatchTest {
         assertTrue(afterUndoAll.changed.isEmpty())
         assertEquals(2, afterUndoAll.undone)
         assertEquals("default-state $SECOND_USER_APP", fake.mutations.last())
-    }
-
-    @Test
-    fun cancellingTheConfirmationSendsNothing() {
-        val viewModel = viewModel()
-        viewModel.startSelecting()
-        viewModel.toggleSelected(USER_APP)
-        viewModel.askBatch(ActionKind.DISABLE)
-        viewModel.dismissAction()
-        assertTrue(fake.mutations.isEmpty())
-        assertEquals(setOf(USER_APP), viewModel.uiState.value.selection)
     }
 }

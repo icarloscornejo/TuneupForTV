@@ -17,10 +17,7 @@ class DeviceIdentityTest {
         assertTrue(key, Regex("^[0-9a-f]{64}$").matches(key))
         assertNotEquals(key, device("ABC123XYZ2").deviceKey)
         assertNotEquals(key, device("ABC123XYZ", model = "OTHER").deviceKey)
-    }
-
-    @Test
-    fun aHostileSerialStillProducesASafeFolderName() {
+        // A hostile serial still produces a safe folder name.
         assertTrue(Regex("^[0-9a-f]{64}$").matches(device("../../etc/passwd").deviceKey))
         assertTrue(Regex("^[0-9a-f]{64}$").matches(device("").deviceKey))
     }

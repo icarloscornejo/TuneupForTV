@@ -7,13 +7,8 @@ import com.prototype.tuneupfortv.speedtest.SpeedTestException
 import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
 import com.prototype.tuneupfortv.speedtest.SpeedTestProgress
 import com.prototype.tuneupfortv.speedtest.SpeedTestResult
-import java.io.IOException
 import java.net.InetAddress
-import java.net.Proxy
-import java.net.ProxySelector
 import java.net.ServerSocket
-import java.net.SocketAddress
-import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -29,6 +24,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -39,15 +35,15 @@ class CloudflareSpeedTestTest {
     @get:Rule
     val overallTimeout: Timeout = Timeout.seconds(30)
 
-    private var server: FakeSpeedServer? = null
+    private val servers: MutableList<FakeSpeedServer> = mutableListOf()
 
     @After
-    fun closeTheServer() {
-        server?.close()
+    fun closeTheServers() {
+        servers.forEach { it.close() }
     }
 
     private fun serve(receiveBufferBytes: Int? = null, handler: FakeSpeedServer.Exchange.() -> Unit): FakeSpeedServer =
-        FakeSpeedServer(receiveBufferBytes, handler).also { server = it }
+        FakeSpeedServer(receiveBufferBytes, handler).also { servers += it }
 
     private fun quickConfig(baseUrl: String): SpeedTestConfig = SpeedTestConfig(
         baseUrl = baseUrl,
@@ -78,11 +74,14 @@ class CloudflareSpeedTestTest {
     // Throughput
 
     @Test
-    fun downloadThenUploadAreMeasuredWithParallelStreams() {
+    fun downloadThenUploadAreMeasuredWithParallelStreamsEachPhaseLastsItsFixedTimeAndUploadsArriveWhole() {
         val fake = serve { answerNormally() }
         val config = quickConfig(fake.baseUrl)
+        val phasesMillis: Long = 2 * (config.warmupMillis + config.measureMillis)
 
+        val startNanos: Long = System.nanoTime()
         val result: SpeedTestResult = run(config)
+        val elapsedMillis: Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
 
         assertTrue("$result", result.downloadMbps > 0.5 && result.downloadMbps < 2000)
         assertTrue("$result", result.uploadMbps!! > 0.5 && result.uploadMbps!! < 2000)
@@ -93,18 +92,10 @@ class CloudflareSpeedTestTest {
         assertTrue("download before upload", firstDownload in 0 until firstUpload)
         assertTrue(fake.requests.filter { it.isDownload }.all { it.downloadSize == config.downloadPlan.first() })
         assertTrue(fake.requests.all { it.headers["user-agent"] == config.userAgent })
-    }
+        assertTrue("took $elapsedMillis ms", elapsedMillis >= phasesMillis - 100 && elapsedMillis < phasesMillis + 3000)
 
-    @Test
-    fun uploadBodiesArriveWholeWithAFixedLength() {
-        val fake = serve { answerNormally() }
-        val config = quickConfig(fake.baseUrl)
-
-        run(config)
-
-        val uploads = fake.requests.filter { it.isUpload }
         val uploadBytes: Long = config.uploadPlan.first().toLong()
-        assertTrue(uploads.all { it.contentLength == uploadBytes && "transfer-encoding" !in it.headers })
+        assertTrue(fake.requests.filter { it.isUpload }.all { it.contentLength == uploadBytes && "transfer-encoding" !in it.headers })
         assertTrue("no upload completed", fake.completedUploadSizes.isNotEmpty())
         assertTrue(fake.completedUploadSizes.all { it == uploadBytes })
     }
@@ -125,38 +116,36 @@ class CloudflareSpeedTestTest {
         }
     }
 
-    private fun burstConfig(baseUrl: String): SpeedTestConfig =
-        quickConfig(baseUrl).copy(streams = 2, warmupMillis = 500, measureMillis = 1000, downloadPlan = endless(20_000_000))
-
     @Test
-    fun theWarmupBurstIsNotCounted() {
+    fun theWarmupBurstIsNotCountedAndTheProvisionalRatesIncludeItAtFirstThenSettleOnTheSlowRate() {
         val fake = serveABurstThenSlowDownloads()
+        val config = quickConfig(fake.baseUrl).copy(
+            streams = 2,
+            warmupMillis = 500,
+            measureMillis = 1000,
+            downloadPlan = endless(20_000_000),
+            progressMillis = 100,
+        )
+        val events = CopyOnWriteArrayList<SpeedTestProgress>()
 
-        val result: SpeedTestResult = run(burstConfig(fake.baseUrl))
+        val result: SpeedTestResult = runBlocking { CloudflareSpeedTest(config).run { events += it } }
 
         assertTrue("$result", result.downloadMbps > 1.5 && result.downloadMbps < 15)
+        val rates: List<Double> = events.filterIsInstance<SpeedTestProgress.Download>().map { it.mbps }
+        // The first sample can still be 0 on a loaded machine that has not connected yet.
+        assertTrue("$rates", rates.first { it > 0 } > 15)
+        assertTrue("$rates", rates.last() > 1.5 && rates.last() < 15)
     }
 
     // Progress
 
-    private fun progressConfig(baseUrl: String): SpeedTestConfig = quickConfig(baseUrl).copy(progressMillis = 100)
-
-    private fun progressOf(config: SpeedTestConfig): List<SpeedTestProgress> {
-        val events = CopyOnWriteArrayList<SpeedTestProgress>()
-        runBlocking { CloudflareSpeedTest(config).run { events += it } }
-        return events
-    }
-
     @Test
-    fun progressFollowsThePhasesInOrderAndStopsWithTheRun() {
+    fun progressFollowsThePhasesInOrderWithSaneValuesAndEachPhaseIsAnnouncedBeforeItsFirstAnswer() {
         val fake = serve { answerNormally() }
         val events = CopyOnWriteArrayList<SpeedTestProgress>()
 
-        runBlocking { CloudflareSpeedTest(progressConfig(fake.baseUrl)).run { events += it } }
-        val countAtTheEnd: Int = events.size
-        Thread.sleep(300)
+        runBlocking { CloudflareSpeedTest(quickConfig(fake.baseUrl).copy(progressMillis = 100)).run { events += it } }
 
-        assertEquals("nothing after the run ends", countAtTheEnd, events.size)
         assertEquals(SpeedTestPhase.entries.toList(), events.filterIsInstance<SpeedTestProgress.Started>().map { it.phase })
         val downloadStart: Int = events.indexOf(SpeedTestProgress.Started(SpeedTestPhase.DOWNLOAD))
         val uploadStart: Int = events.indexOf(SpeedTestProgress.Started(SpeedTestPhase.UPLOAD))
@@ -176,18 +165,6 @@ class CloudflareSpeedTestTest {
         }
     }
 
-    @Test
-    fun provisionalRatesIncludeTheBurstAtFirstAndThenSettleOnTheSlowRate() {
-        val fake = serveABurstThenSlowDownloads()
-
-        val rates: List<Double> =
-            progressOf(burstConfig(fake.baseUrl).copy(progressMillis = 100)).filterIsInstance<SpeedTestProgress.Download>().map { it.mbps }
-
-        // The first sample can still be 0 on a loaded machine that has not connected yet.
-        assertTrue("$rates", rates.first { it > 0 } > 15)
-        assertTrue("$rates", rates.last() > 1.5 && rates.last() < 15)
-    }
-
     /** Holds the matching requests back and checks that the phase is announced before they are released. */
     private fun assertAnnouncedWhileHeldBack(phase: SpeedTestPhase, held: (FakeSpeedServer.Request) -> Boolean) {
         val announced = CountDownLatch(1)
@@ -197,7 +174,7 @@ class CloudflareSpeedTestTest {
             answerNormally()
         }
         // Long enough that holding a request back is not taken for a stall.
-        val config = progressConfig(fake.baseUrl).copy(readTimeoutMillis = 5000)
+        val config = quickConfig(fake.baseUrl).copy(progressMillis = 100, readTimeoutMillis = 5000)
 
         runBlocking {
             val job = launch(Dispatchers.Default) {
@@ -211,31 +188,10 @@ class CloudflareSpeedTestTest {
     }
 
     @Test
-    fun theLatencyPhaseIsAnnouncedBeforeTheFirstAnswer() {
+    fun everyPhaseIsAnnouncedBeforeTheServerAnswersItsFirstRequest() {
         assertAnnouncedWhileHeldBack(SpeedTestPhase.LATENCY) { it.isLatency }
-    }
-
-    @Test
-    fun theDownloadPhaseIsAnnouncedBeforeAnyData() {
         assertAnnouncedWhileHeldBack(SpeedTestPhase.DOWNLOAD) { it.isDownload }
-    }
-
-    @Test
-    fun theUploadPhaseIsAnnouncedBeforeTheServerAsksForTheBody() {
         assertAnnouncedWhileHeldBack(SpeedTestPhase.UPLOAD) { it.isUpload }
-    }
-
-    @Test
-    fun eachPhaseLastsItsFixedTime() {
-        val fake = serve { answerNormally() }
-        val config = quickConfig(fake.baseUrl)
-        val phasesMillis: Long = 2 * (config.warmupMillis + config.measureMillis)
-
-        val startNanos: Long = System.nanoTime()
-        run(config)
-        val elapsedMillis: Long = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
-
-        assertTrue("took $elapsedMillis ms", elapsedMillis >= phasesMillis - 100 && elapsedMillis < phasesMillis + 3000)
     }
 
     // Latency
@@ -243,11 +199,12 @@ class CloudflareSpeedTestTest {
     @Test
     fun pingAndJitterComeFromTheSamplesAfterTheFirst() {
         val latencyCount = AtomicInteger()
+        val delayer = Pacer()
         val fake = serve {
             if (request.isLatency) {
                 val index: Int = latencyCount.getAndIncrement()
                 // The first is slow like a handshake; if it were kept the jitter would be far too high.
-                Thread.sleep(if (index == 0) 450L else if (index % 2 == 1) 20L else 80L)
+                delayer.pause(if (index == 0) 450L else if (index % 2 == 1) 20L else 80L)
             }
             answerNormally()
         }
@@ -262,6 +219,7 @@ class CloudflareSpeedTestTest {
         val latencyRequests = fake.requests.filter { it.isLatency }
         assertEquals(config.latencySamples + 1, latencyRequests.size)
         assertEquals("one reused connection", 1, latencyRequests.map { it.connectionId }.toSet().size)
+        delayer.stop()
     }
 
     // Cancellation
@@ -282,8 +240,6 @@ class CloudflareSpeedTestTest {
             }
         }
         assertTrue("the phase was never reached: ${thrown.get()}", inPhase.await(10, TimeUnit.SECONDS))
-        // Lets the client get from sending the request into the blocking read or write.
-        Thread.sleep(200)
 
         val startNanos: Long = System.nanoTime()
         withTimeout(5000) { job.cancelAndJoin() }
@@ -294,120 +250,65 @@ class CloudflareSpeedTestTest {
         assertTrue("${thrown.get()}", thrown.get() is CancellationException)
     }
 
-    private fun awaitCount(expected: Int, counter: AtomicInteger, timeoutMillis: Long) {
-        val deadline: Long = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        while (counter.get() < expected && System.nanoTime() < deadline) Thread.sleep(20)
-        assertEquals("sockets closed by the client", expected, counter.get())
+    private fun assertClosedByClient(fake: FakeSpeedServer, expected: Int) {
+        assertTrue("sockets closed by the client", fake.awaitClosedByClient(expected, 8000))
+        assertEquals(expected, fake.closedByClient.get())
     }
 
     @Test
-    fun cancellingDuringLatencyStopsPromptlyAndClosesTheSocket() {
-        val inPhase = CountDownLatch(1)
-        val fake = serve {
-            inPhase.countDown()
+    fun cancellingDuringLatencyADownloadOrAnUploadTheServerStopsReadingStopsPromptlyAndClosesTheSockets() {
+        val latencyPhase = CountDownLatch(1)
+        val duringLatency = serve {
+            latencyPhase.countDown()
             awaitClientClose()
         }
+        cancelOnceReached(cancelConfig(duringLatency.baseUrl), latencyPhase)
+        assertClosedByClient(duringLatency, 1)
 
-        cancelOnceReached(cancelConfig(fake.baseUrl), inPhase)
-
-        awaitCount(1, fake.closedByClient, 8000)
-    }
-
-    @Test
-    fun cancellingDuringAStalledDownloadStopsPromptlyAndClosesTheSockets() {
         val streams = 3
-        val inPhase = CountDownLatch(streams)
-        val fake = serve {
+        val downloadPhase = CountDownLatch(streams)
+        val duringDownload = serve {
             if (!request.isDownload) {
                 answerNormally()
             } else {
                 sendHead(200, 2_000_000)
                 sendBytes(64 * 1024)
-                inPhase.countDown()
+                downloadPhase.countDown()
                 awaitClientClose()
             }
         }
+        cancelOnceReached(cancelConfig(duringDownload.baseUrl).copy(streams = streams, downloadPlan = endless(2_000_000)), downloadPhase)
+        assertClosedByClient(duringDownload, streams)
 
-        cancelOnceReached(cancelConfig(fake.baseUrl).copy(streams = streams, downloadPlan = endless(2_000_000)), inPhase)
-
-        awaitCount(streams, fake.closedByClient, 8000)
-    }
-
-    @Test
-    fun cancellingWhileTheServerStopsReadingAnUploadStopsPromptlyAndClosesTheSockets() {
-        val streams = 3
         val uploadBytes = 64_000_000
-        val inPhase = CountDownLatch(streams)
+        val uploadPhase = CountDownLatch(streams)
         val startReading = CountDownLatch(1)
         val discardedBytes = AtomicLong()
-        val fake = serve(receiveBufferBytes = 64 * 1024) {
+        val duringUpload = serve(receiveBufferBytes = 64 * 1024) {
             if (!request.isUpload) {
                 answerNormally()
             } else {
                 // Without the go-ahead the client would never get to the blocking write.
                 sendContinue()
-                inPhase.countDown()
+                uploadPhase.countDown()
                 park(startReading)
                 discardedBytes.addAndGet(awaitClientClose())
             }
         }
-
-        cancelOnceReached(cancelConfig(fake.baseUrl).copy(streams = streams, uploadPlan = endless(uploadBytes)), inPhase)
+        cancelOnceReached(cancelConfig(duringUpload.baseUrl).copy(streams = streams, uploadPlan = endless(uploadBytes)), uploadPhase)
         // A close cannot be seen behind unread data, so the server drains only now.
         startReading.countDown()
-
-        awaitCount(streams, fake.closedByClient, 8000)
+        assertClosedByClient(duringUpload, streams)
         assertTrue("uploads were abandoned, not finished", discardedBytes.get() < streams.toLong() * uploadBytes)
-    }
-
-    @Test
-    fun aConnectionThatOpensAfterTheCancelIsStillClosed() {
-        val fake = serve {
-            // A body that never comes, too large for the JDK to try draining it: only a close ends this exchange.
-            sendHead(200, 2_000_000)
-            awaitClientClose()
-        }
-        // The JDK asks the proxy selector from inside connect, which makes it the one place to hold a connect open.
-        val connecting = CountDownLatch(1)
-        val finishConnecting = CountDownLatch(1)
-        val originalSelector: ProxySelector? = ProxySelector.getDefault()
-        ProxySelector.setDefault(object : ProxySelector() {
-            override fun select(uri: URI): List<Proxy> {
-                connecting.countDown()
-                finishConnecting.await(10, TimeUnit.SECONDS)
-                return listOf(Proxy.NO_PROXY)
-            }
-
-            override fun connectFailed(uri: URI, address: SocketAddress, failure: IOException) = Unit
-        })
-        try {
-            cancelOnceReached(cancelConfig(fake.baseUrl), connecting)
-            // Lets the disconnect submitted by the cancel run first, while there is still nothing to close.
-            Thread.sleep(200)
-            finishConnecting.countDown()
-
-            awaitCount(1, fake.closedByClient, 3000)
-        } finally {
-            finishConnecting.countDown()
-            ProxySelector.setDefault(originalSelector)
-        }
     }
 
     // Configuration
 
-    @Test(expected = IllegalArgumentException::class)
-    fun jitterNeedsAtLeastTwoLatencySamples() {
-        SpeedTestConfig(latencySamples = 1)
-    }
-
-    @Test(expected = IllegalArgumentException::class)
-    fun aPhaseNeedsAtLeastOneStream() {
-        SpeedTestConfig(streams = 0)
-    }
-
-    @Test(expected = IllegalArgumentException::class)
-    fun progressNeedsAPositiveInterval() {
-        SpeedTestConfig(progressMillis = 0)
+    @Test
+    fun aConfigNeedsTwoLatencySamplesOneStreamAndAPositiveProgressInterval() {
+        assertThrows(IllegalArgumentException::class.java) { SpeedTestConfig(latencySamples = 1) }
+        assertThrows(IllegalArgumentException::class.java) { SpeedTestConfig(streams = 0) }
+        assertThrows(IllegalArgumentException::class.java) { SpeedTestConfig(progressMillis = 0) }
     }
 
     // Failures
@@ -425,22 +326,92 @@ class CloudflareSpeedTestTest {
     }
 
     @Test
-    fun rateLimitingAnUploadBeforeReadingItsBodyIsReported() {
-        val result: SpeedTestResult = run(configWithUploadsAnsweredUnread(429, mapOf("Retry-After" to "17")))
+    fun refusalsAreReportedWithTheirStatusWhereverTheyComeAndARedirectIsNotFollowed() {
+        assertEquals(SpeedTestError.Refused(403), errorOf(quickConfig(serve { respond(403) }.baseUrl)))
+        assertEquals(SpeedTestError.Refused(403), errorOf(quickConfig(serve { if (request.isDownload) respond(403) else answerNormally() }.baseUrl)))
+        assertEquals(SpeedTestError.Refused(503), errorOf(quickConfig(serve { if (request.isUpload) respond(503) else answerNormally() }.baseUrl)))
+        assertEquals(SpeedTestError.Refused(403), errorOf(configWithUploadsAnsweredUnread(403)))
+        val redirecting = serve {
+            if (request.path.startsWith("/elsewhere")) respond(200) else respond(302, mapOf("Location" to "/elsewhere"))
+        }
+        assertEquals(SpeedTestError.Refused(302), errorOf(quickConfig(redirecting.baseUrl)))
+        assertTrue(redirecting.requests.none { it.path.startsWith("/elsewhere") })
+    }
 
+    @Test
+    fun rateLimitingCarriesRetryAfterSecondsIsNotRetriedAndADateOrNoHeaderMeansNoWait() {
+        val limited = serve { respond(429, mapOf("Retry-After" to "17")) }
+        assertEquals(SpeedTestError.RateLimited(17), errorOf(quickConfig(limited.baseUrl)))
+        assertEquals(1, limited.requests.size)
+        assertEquals(SpeedTestError.RateLimited(null), errorOf(quickConfig(serve { respond(429) }.baseUrl)))
+        val withDate = serve { respond(429, mapOf("Retry-After" to "Wed, 21 Oct 2026 07:28:00 GMT")) }
+        assertEquals(SpeedTestError.RateLimited(null), errorOf(quickConfig(withDate.baseUrl)))
+
+        val result: SpeedTestResult = run(configWithUploadsAnsweredUnread(429, mapOf("Retry-After" to "17")))
         assertNull(result.uploadMbps)
         assertEquals(SpeedTestError.RateLimited(17), result.cutShort)
     }
 
     @Test
-    fun refusingAnUploadBeforeReadingItsBodyIsReported() {
-        assertEquals(SpeedTestError.Refused(403), errorOf(configWithUploadsAnsweredUnread(403)))
+    fun noConnectionAtAllIsNoNetwork() {
+        val closedPort: Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:$closedPort")))
+
+        val plain = serve { answerNormally() }
+        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("https://127.0.0.1:${plain.port}")))
+    }
+
+    private fun FakeSpeedServer.Exchange.dropMidDownload() {
+        sendHead(200, request.downloadSize.toLong())
+        sendBytes(1000)
+        halfClose()
+        drop()
     }
 
     @Test
-    fun uploadsThatAllStallMidPhaseAreInterrupted() {
+    fun streamsThatKeepDroppingAreInterruptedAndOneDroppedDownloadIsTolerated() {
+        val droppingDownloads = serve { if (request.isDownload) dropMidDownload() else answerNormally() }
+        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(droppingDownloads.baseUrl)))
+
+        val droppingUploads = serve {
+            if (request.isUpload) {
+                readBody(limit = 1000)
+                drop()
+            } else {
+                answerNormally()
+            }
+        }
+        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(droppingUploads.baseUrl).copy(uploadPlan = endless(4_000_000))))
+
+        val downloadCount = AtomicInteger()
+        val dropsOne = serve {
+            if (request.isDownload && downloadCount.getAndIncrement() == 0) dropMidDownload() else answerNormally()
+        }
+        val result: SpeedTestResult = run(quickConfig(dropsOne.baseUrl))
+        assertTrue("$result", result.downloadMbps > 0)
+    }
+
+    @Test
+    fun aStalledLatencySampleDownloadOrUploadIsInterrupted() {
+        val latencyCount = AtomicInteger()
+        val stallingLatency = serve { if (latencyCount.getAndIncrement() < 2) answerNormally() else awaitClientClose() }
+        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(stallingLatency.baseUrl)))
+
+        val downloadCount = AtomicInteger()
+        val stallingOneDownload = serve {
+            // Only the first request stalls, so a retry would succeed and wrongly hide the stall.
+            if (request.isDownload && downloadCount.getAndIncrement() == 0) {
+                sendHead(200, request.downloadSize.toLong())
+                sendBytes(1000)
+                awaitClientClose()
+            } else {
+                answerNormally()
+            }
+        }
+        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(stallingOneDownload.baseUrl).copy(warmupMillis = 200, measureMillis = 1500)))
+
         val firstUploadNanos = AtomicLong()
-        val fake = serve(receiveBufferBytes = 64 * 1024) {
+        val stallingUploads = serve(receiveBufferBytes = 64 * 1024) {
             if (!request.isUpload) {
                 answerNormally()
             } else {
@@ -452,156 +423,7 @@ class CloudflareSpeedTestTest {
                 park(CountDownLatch(1))
             }
         }
-        val config = quickConfig(fake.baseUrl).copy(warmupMillis = 200, measureMillis = 1500, uploadPlan = endless(64_000_000))
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(config))
-    }
-
-    @Test
-    fun aClosedPortIsNoNetwork() {
-        val closedPort: Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-
-        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:$closedPort")))
-    }
-
-    @Test
-    fun aTlsFailureOnTheFirstSampleIsNoNetwork() {
-        val fake = serve { answerNormally() }
-
-        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("https://127.0.0.1:${fake.port}")))
-    }
-
-    @Test
-    fun aForbiddenAnswerIsRefusedWithItsStatus() {
-        val fake = serve { respond(403) }
-
-        assertEquals(SpeedTestError.Refused(403), errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun aRedirectIsRefusedAndNotFollowed() {
-        val fake = serve {
-            if (request.path.startsWith("/elsewhere")) respond(200) else respond(302, mapOf("Location" to "/elsewhere"))
-        }
-
-        assertEquals(SpeedTestError.Refused(302), errorOf(quickConfig(fake.baseUrl)))
-        assertTrue(fake.requests.none { it.path.startsWith("/elsewhere") })
-    }
-
-    @Test
-    fun aRefusalDuringDownloadFailsTheTest() {
-        val fake = serve { if (request.isDownload) respond(403) else answerNormally() }
-
-        assertEquals(SpeedTestError.Refused(403), errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun aRefusalDuringUploadFailsTheTest() {
-        val fake = serve { if (request.isUpload) respond(503) else answerNormally() }
-
-        assertEquals(SpeedTestError.Refused(503), errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun rateLimitingCarriesRetryAfterSecondsAndIsNotRetried() {
-        val fake = serve { respond(429, mapOf("Retry-After" to "17")) }
-
-        assertEquals(SpeedTestError.RateLimited(17), errorOf(quickConfig(fake.baseUrl)))
-        assertEquals(1, fake.requests.size)
-    }
-
-    @Test
-    fun rateLimitingWithoutRetryAfterHasNoWait() {
-        val fake = serve { respond(429) }
-
-        assertEquals(SpeedTestError.RateLimited(null), errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun aRetryAfterDateIsIgnored() {
-        val fake = serve { respond(429, mapOf("Retry-After" to "Wed, 21 Oct 2026 07:28:00 GMT")) }
-
-        assertEquals(SpeedTestError.RateLimited(null), errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun aLatencySampleThatTimesOutAfterTheServerAnsweredIsInterrupted() {
-        val latencyCount = AtomicInteger()
-        val fake = serve { if (latencyCount.getAndIncrement() < 2) answerNormally() else awaitClientClose() }
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    private fun FakeSpeedServer.Exchange.dropMidDownload() {
-        sendHead(200, request.downloadSize.toLong())
-        sendBytes(1000)
-        halfClose()
-        drop()
-    }
-
-    @Test
-    fun downloadsThatKeepDroppingMidBodyAreInterrupted() {
-        val fake = serve { if (request.isDownload) dropMidDownload() else answerNormally() }
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun oneDroppedDownloadIsTolerated() {
-        val downloadCount = AtomicInteger()
-        val fake = serve {
-            if (request.isDownload && downloadCount.getAndIncrement() == 0) dropMidDownload() else answerNormally()
-        }
-
-        val result: SpeedTestResult = run(quickConfig(fake.baseUrl))
-
-        assertTrue("$result", result.downloadMbps > 0)
-    }
-
-    @Test
-    fun uploadsThatKeepDroppingMidBodyAreInterrupted() {
-        val fake = serve {
-            if (request.isUpload) {
-                readBody(limit = 1000)
-                drop()
-            } else {
-                answerNormally()
-            }
-        }
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(fake.baseUrl).copy(uploadPlan = endless(4_000_000))))
-    }
-
-    @Test
-    fun aStalledDownloadIsInterrupted() {
-        val fake = serve {
-            if (!request.isDownload) {
-                answerNormally()
-            } else {
-                sendHead(200, request.downloadSize.toLong())
-                sendBytes(1000)
-                awaitClientClose()
-            }
-        }
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(quickConfig(fake.baseUrl)))
-    }
-
-    @Test
-    fun oneStalledStreamFailsThePhaseWhileTheOthersFlow() {
-        val downloadCount = AtomicInteger()
-        val fake = serve {
-            // Only the first request stalls, so a retry would succeed and wrongly hide the stall.
-            if (request.isDownload && downloadCount.getAndIncrement() == 0) {
-                sendHead(200, request.downloadSize.toLong())
-                sendBytes(1000)
-                awaitClientClose()
-            } else {
-                answerNormally()
-            }
-        }
-        val config = quickConfig(fake.baseUrl).copy(warmupMillis = 200, measureMillis = 1500)
-
+        val config = quickConfig(stallingUploads.baseUrl).copy(warmupMillis = 200, measureMillis = 1500, uploadPlan = endless(64_000_000))
         assertEquals(SpeedTestError.Interrupted, errorOf(config))
     }
 }

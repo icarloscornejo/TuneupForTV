@@ -22,13 +22,16 @@ class StringParityTest {
         }
 
     @Test
-    fun spanishHasExactlyTheTranslatableEnglishKeys() {
+    fun spanishHasExactlyTheTranslatableEnglishKeysWithTheSamePlaceholders() {
         val english = load("values")
         val spanish = load("values-es")
         val englishKeys = english.filterValues { it.translatable }.keys
         assertTrue("English strings must not be empty", englishKeys.isNotEmpty())
         assertEquals("Missing in Spanish", emptySet<String>(), englishKeys - spanish.keys)
         assertEquals("Extra in Spanish", emptySet<String>(), spanish.keys - english.keys)
+        english.filterValues { it.translatable }.forEach { (key, value) ->
+            assertEquals("Placeholders differ for '$key'", value.placeholders.sorted(), spanish.getValue(key).placeholders.sorted())
+        }
     }
 
     /** Each plural's quantities, with the placeholders of each. */
@@ -41,12 +44,13 @@ class StringParityTest {
             }
 
     @Test
-    fun pluralsMatchBetweenLanguages() {
+    fun pluralsMatchBetweenLanguagesAndEveryCountIsAPlural() {
         val english = plurals("values")
         assertTrue("the wait is written with plurals", english.isNotEmpty())
         // Spanish may add "many", which English does not have; it must still hold the same placeholders.
         val spanish = plurals("values-es").mapValues { (_, items) -> items - "many" }
         assertEquals(english, spanish)
+        countKeysArePluralsInBothLanguages()
     }
 
     /** A count with a noun must read right at 1, so these are plurals and never plain strings. */
@@ -56,8 +60,7 @@ class StringParityTest {
         "debloat_selected_count", "select_summary", "force_stop_reopened", "count_processes", "count_apps",
     )
 
-    @Test
-    fun countKeysArePluralsInBothLanguages() {
+    private fun countKeysArePluralsInBothLanguages() {
         for (directory in listOf("values", "values-es")) {
             val asPlurals = plurals(directory).keys
             val asStrings = load(directory).keys
@@ -68,12 +71,4 @@ class StringParityTest {
         }
     }
 
-    @Test
-    fun placeholdersMatchBetweenLanguages() {
-        val english = load("values")
-        val spanish = load("values-es")
-        english.filterValues { it.translatable }.forEach { (key, value) ->
-            assertEquals("Placeholders differ for '$key'", value.placeholders.sorted(), spanish.getValue(key).placeholders.sorted())
-        }
-    }
 }

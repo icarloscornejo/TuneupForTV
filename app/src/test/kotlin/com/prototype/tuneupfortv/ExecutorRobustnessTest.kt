@@ -2,18 +2,19 @@ package com.prototype.tuneupfortv
 
 import com.prototype.tuneupfortv.ExecutorHarness.Companion.USER_APP
 import com.prototype.tuneupfortv.adb.Commands
+import com.prototype.tuneupfortv.device.DeviceFailure
 import com.prototype.tuneupfortv.device.DeviceSerial
 import com.prototype.tuneupfortv.device.PackageName
 import com.prototype.tuneupfortv.safety.AcceptResult
 import com.prototype.tuneupfortv.safety.ActionKind
 import com.prototype.tuneupfortv.safety.ActionOutcome
 import com.prototype.tuneupfortv.safety.EntryStatus
+import com.prototype.tuneupfortv.safety.JournalStoreException
 import com.prototype.tuneupfortv.safety.RejectReason
 import com.prototype.tuneupfortv.safety.WatchState
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -24,9 +25,8 @@ class ExecutorRobustnessTest {
     @get:Rule
     val folder: TemporaryFolder = TemporaryFolder()
 
-    private val store: MemoryJournalStore = MemoryJournalStore()
-
-    private fun harness(): ExecutorHarness = ExecutorHarness(File(folder.root, "unused"), journalStoreFactory = { store })
+    private fun harness(store: MemoryJournalStore = MemoryJournalStore()): ExecutorHarness =
+        ExecutorHarness(File(folder.root, "unused"), journalStoreFactory = { store })
 
     private fun ExecutorHarness.perform(packageId: String, kind: ActionKind): ActionOutcome = runBlocking { executor.perform(packageId, kind) }
 
@@ -36,52 +36,38 @@ class ExecutorRobustnessTest {
     }
 
     @Test
-    fun whenTheJournalCannotBeWrittenNothingIsSentToTheDevice() {
-        val harness = harness()
-        store.savesLeft = 0
-        val outcome = harness.perform(USER_APP, ActionKind.DISABLE)
-        assertTrue(outcome is ActionOutcome.JournalFailed)
-        noCommandWasSent(harness)
-        assertTrue(harness.journal.entries.isEmpty())
-        assertTrue("the problem must be published", harness.journal.problem.value != null)
-    }
+    fun whenTheJournalCannotBeWrittenBeforeSendingNothingIsSentAndAFailureAfterwardsDoesNotHideWhatHappened() {
+        val unwritable = MemoryJournalStore().apply { savesLeft = 0 }
+        val first = harness(unwritable)
+        assertTrue(first.perform(USER_APP, ActionKind.DISABLE) is ActionOutcome.JournalFailed)
+        noCommandWasSent(first)
+        assertTrue(first.journal.entries.isEmpty())
+        assertTrue("the problem must be published", first.journal.problem.value != null)
 
-    @Test
-    fun whenTheMarkBeforeSendingCannotBeWrittenTheCommandIsNotSent() {
-        val harness = harness()
         // The PENDING entry is written; the "about to send" mark is not.
-        store.savesLeft = 1
-        val outcome = harness.perform(USER_APP, ActionKind.DISABLE)
-        assertTrue(outcome is ActionOutcome.JournalFailed)
-        noCommandWasSent(harness)
-        harness.expectState(USER_APP, installed = true, enabled = 0)
-    }
+        val noMark = harness(MemoryJournalStore().apply { savesLeft = 1 })
+        assertTrue(noMark.perform(USER_APP, ActionKind.DISABLE) is ActionOutcome.JournalFailed)
+        noCommandWasSent(noMark)
+        noMark.expectState(USER_APP, installed = true, enabled = 0)
 
-    @Test
-    fun aDiskThatFailsAfterTheSendDoesNotHideWhatHappened() {
-        val harness = harness()
         // PENDING and the "about to send" mark succeed; everything after fails.
-        store.savesLeft = 2
-        val entry = (harness.perform(USER_APP, ActionKind.DISABLE) as ActionOutcome.Finished).entry
-        harness.expectState(USER_APP, installed = true, enabled = 3)
-        assertEquals("memory must say what really happened", EntryStatus.DONE, harness.journal.entry(entry.id)?.status)
-        assertTrue(harness.journal.problem.value != null)
+        val late = harness(MemoryJournalStore().apply { savesLeft = 2 })
+        val entry = (late.perform(USER_APP, ActionKind.DISABLE) as ActionOutcome.Finished).entry
+        late.expectState(USER_APP, installed = true, enabled = 3)
+        assertEquals("memory must say what really happened", EntryStatus.DONE, late.journal.entry(entry.id)?.status)
+        assertTrue(late.journal.problem.value != null)
     }
 
     @Test
-    fun aJournalThatCannotBeReadIsAnErrorAndNeverAnEmptyJournal() {
-        store.failOnLoad = true
-        val error = runCatching { ExecutorHarness(File(folder.root, "unused"), journalStoreFactory = { store }) }.exceptionOrNull()
-        assertTrue(error is com.prototype.tuneupfortv.safety.JournalStoreException)
-    }
+    fun aJournalThatCannotBeReadIsAnErrorNeverAnEmptyJournalAndAGenericSerialStaysReadOnly() {
+        val unreadable = MemoryJournalStore().apply { failOnLoad = true }
+        val error = runCatching { ExecutorHarness(File(folder.root, "unused"), journalStoreFactory = { unreadable }) }.exceptionOrNull()
+        assertTrue(error is JournalStoreException)
 
-    @Test
-    fun aDeviceWithAGenericSerialStaysReadOnly() {
         val harness = harness()
         harness.fake.identity = harness.fake.identity.copy(serial = "0123456789ABCDEF")
         harness.restartApp()
-        val outcome = harness.perform(USER_APP, ActionKind.DISABLE)
-        assertEquals(ActionOutcome.Rejected(RejectReason.UNRELIABLE_DEVICE), outcome)
+        assertEquals(ActionOutcome.Rejected(RejectReason.UNRELIABLE_DEVICE), harness.perform(USER_APP, ActionKind.DISABLE))
         noCommandWasSent(harness)
     }
 
@@ -99,23 +85,16 @@ class ExecutorRobustnessTest {
     }
 
     @Test
-    fun acceptingRefusesWhenTheDeviceCannotBeRead() {
+    fun acceptingRecordsTheStateTheUserSawAndRefusesWhenTheDeviceCannotBeReadOrTheEntryIsUnknown() {
         val harness = harness()
+        assertEquals(AcceptResult.NOT_FOUND, runBlocking { harness.executor.accept("nope") })
+
         val entry = (harness.perform(USER_APP, ActionKind.DISABLE) as ActionOutcome.Finished).entry
-        harness.fake.failure = com.prototype.tuneupfortv.device.DeviceFailure.Unreachable
+        harness.fake.failure = DeviceFailure.Unreachable
         assertEquals(AcceptResult.DEVICE_UNREADABLE, runBlocking { harness.executor.accept(entry.id) })
         assertTrue("the entry must not be closed", harness.journal.entry(entry.id)?.status != EntryStatus.ACCEPTED)
-    }
 
-    @Test
-    fun acceptingAnUnknownEntryIsReportedNotIgnored() {
-        assertEquals(AcceptResult.NOT_FOUND, runBlocking { harness().executor.accept("nope") })
-    }
-
-    @Test
-    fun acceptingRecordsTheStateTheUserSaw() {
-        val harness = harness()
-        val entry = (harness.perform(USER_APP, ActionKind.DISABLE) as ActionOutcome.Finished).entry
+        harness.fake.failure = null
         assertEquals(AcceptResult.ACCEPTED, runBlocking { harness.executor.accept(entry.id) })
         assertEquals(EntryStatus.ACCEPTED, harness.journal.entry(entry.id)?.status)
         assertEquals(3, harness.journal.entry(entry.id)?.acceptedState?.enabled)

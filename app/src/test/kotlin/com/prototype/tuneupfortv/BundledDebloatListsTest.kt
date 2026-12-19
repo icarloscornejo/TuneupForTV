@@ -27,26 +27,7 @@ class BundledDebloatListsTest {
             fileName.trim() to blobSha1
         }
 
-    @Test
-    fun theThirdPartyListsAreExactlyTheOnesInTheManifest() {
-        val onDisk: Set<String> = listsDirectory.listFiles { file -> file.name.endsWith(".txt") }!!.map { it.name }.toSet() - "${DebloatLists.OWN_BF1}.txt"
-        assertTrue("the manifest is empty", manifest.isNotEmpty())
-        assertEquals(manifest.keys, onDisk)
-    }
-
-    @Test
-    fun everyListMatchesItsGitHash() {
-        for ((fileName, expected) in manifest) {
-            assertEquals("$fileName was changed or cut short", expected, gitBlobSha1(File(listsDirectory, fileName)))
-        }
-    }
-
-    @Test
-    fun everyListParses() {
-        for (file in listsDirectory.listFiles { file -> file.name.endsWith(".txt") }!!) {
-            assertNotNull("${file.name} does not parse", DebloatLists.parse(file.name.removeSuffix(".txt"), file.readText()))
-        }
-    }
+    private val listFiles: List<File> = listsDirectory.listFiles { file -> file.name.endsWith(".txt") }!!.toList()
 
     private fun parsed(fileName: String) = checkNotNull(DebloatLists.parse(fileName, File(listsDirectory, "$fileName.txt").readText()))
 
@@ -54,35 +35,33 @@ class BundledDebloatListsTest {
         parsed(fileName).groups.single { group -> group.entries.any { it.packageId == packageId } }.name
 
     @Test
-    fun noGroupTitleOfAnyBundledListIsLongerThanTwoHundredCharacters() {
-        for (file in listsDirectory.listFiles { file -> file.name.endsWith(".txt") }!!) {
-            val list = checkNotNull(DebloatLists.parse(file.name.removeSuffix(".txt"), file.readText()))
-            list.groups.forEach { assertTrue("${file.name}: ${it.name}", it.name.length <= 200) }
+    fun theThirdPartyListsAreExactlyTheOnesInTheManifestAndMatchTheirGitHash() {
+        val onDisk: Set<String> = listFiles.map { it.name }.toSet() - "${DebloatLists.OWN_BF1}.txt"
+        assertTrue("the manifest is empty", manifest.isNotEmpty())
+        assertEquals(manifest.keys, onDisk)
+        for ((fileName, expected) in manifest) {
+            assertEquals("$fileName was changed or cut short", expected, gitBlobSha1(File(listsDirectory, fileName)))
         }
     }
 
     @Test
-    fun theSentenceThatWasCutInTheChromecastListIsWhole() {
+    fun everyListParsesWithGroupTitlesUnderTwoHundredCharactersAndTheCutSentencesAreWhole() {
+        for (file in listFiles) {
+            val list = DebloatLists.parse(file.name.removeSuffix(".txt"), file.readText())
+            assertNotNull("${file.name} does not parse", list)
+            list!!.groups.forEach { assertTrue("${file.name}: ${it.name}", it.name.length <= 200) }
+        }
         assertEquals(
             "The next four are Privacy Sandbox / federated-learning Mainline modules: worked here, re-enable if the Play Store or Assistant misbehave.",
             groupOf("google-chromecast-gtv-4k", "com.google.android.federatedcompute"),
         )
-    }
-
-    @Test
-    fun aLongNoteInTheOnnListKeepsOnlyItsFirstSentence() {
         assertEquals("Privacy Sandbox / federated learning.", groupOf("onn-4k-plus-2025", "com.android.adservices.api"))
     }
 
     @Test
-    fun theOwnListIsThereAndIsNotInTheManifest() {
+    fun theOwnListIsThereAndNotInTheManifestAndTheLicenseIsKeptOutsideTheListsFolder() {
         assertTrue(File(listsDirectory, "${DebloatLists.OWN_BF1}.txt").isFile)
         assertTrue("${DebloatLists.OWN_BF1}.txt" !in manifest)
-    }
-
-    @Test
-    fun theLicenseIsKeptOutsideTheListsFolder() {
-        val license = File(assetsDirectory, "licenses/cleanyourtv.txt")
-        assertTrue(license.readText().startsWith("MIT License"))
+        assertTrue(File(assetsDirectory, "licenses/cleanyourtv.txt").readText().startsWith("MIT License"))
     }
 }

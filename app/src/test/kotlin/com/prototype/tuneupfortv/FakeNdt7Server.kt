@@ -12,6 +12,9 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -95,9 +98,12 @@ class FakeNdt7Server(
             val end: Long = System.nanoTime() + millis * 1_000_000
             while (!closing && System.nanoTime() < end) {
                 sendBinary()
-                Thread.sleep(pauseMillis)
+                pause(pauseMillis)
             }
         }
+
+        /** A timed wait that closing the server cuts short. */
+        fun pause(millis: Long) = pacer.pause(millis)
 
         /** Null once the client is gone. */
         fun readFrame(): Frame? = try {
@@ -124,12 +130,15 @@ class FakeNdt7Server(
             } catch (_: IOException) {
                 // A reset is also the client closing.
             }
-            if (!closing) closedByClient.incrementAndGet()
+            if (!closing) {
+                closedByClient.incrementAndGet()
+                closeSignal.release()
+            }
         }
 
         /** Keeps the socket open and unread until the server shuts down. */
         fun park() {
-            while (!closing) Thread.sleep(20)
+            shutdown.await()
         }
 
         /** A healthy download: data for [millis], one measurement, a normal close. */
@@ -153,7 +162,7 @@ class FakeNdt7Server(
                     if (measurement != null && received++ % 50 == 0) sendText(measurement)
                 }
                 // Slow enough that the client does not push hundreds of megabytes over loopback.
-                Thread.sleep(2)
+                pause(2)
             }
             sendClose(closeCode)
             awaitClientClose()
@@ -164,6 +173,13 @@ class FakeNdt7Server(
     val uploadedMessageSizes: MutableList<Int> = CopyOnWriteArrayList()
     val unmaskedFrames: AtomicInteger = AtomicInteger()
     val closedByClient: AtomicInteger = AtomicInteger()
+    private val closeSignal = Semaphore(0)
+    private val pacer = Pacer()
+    private val shutdown = CountDownLatch(1)
+
+    /** Waits, woken by each close, until the client has closed [expected] connections; false when it never did in time. */
+    fun awaitClosedByClient(expected: Int, timeoutMillis: Long): Boolean = closeSignal.tryAcquire(expected, timeoutMillis, TimeUnit.MILLISECONDS)
+
     private val sockets: MutableList<Socket> = CopyOnWriteArrayList()
     private val threads: MutableList<Thread> = CopyOnWriteArrayList()
 
@@ -227,6 +243,8 @@ class FakeNdt7Server(
 
     override fun close() {
         closing = true
+        pacer.stop()
+        shutdown.countDown()
         serverSocket.close()
         sockets.forEach { it.close() }
         threads.forEach { it.interrupt() }

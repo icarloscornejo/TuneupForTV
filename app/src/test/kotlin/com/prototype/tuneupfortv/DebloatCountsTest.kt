@@ -22,18 +22,10 @@ class DebloatCountsTest {
         entries.associate { it.packageId to DebloatEntryState.WILL_DISABLE } + ("com.x.alreadyOff" to DebloatEntryState.ALREADY_DISABLED)
 
     @Test
-    fun suggestedCountsOnlySuggestedRowsTheTvCanDisable() {
+    fun suggestedCountsOnlySuggestedRowsTheTvCanDisableAndARowOnlySaysWillDisableWhenTicked() {
         assertEquals(6, DebloatCounts.suggested(entries, states))
-    }
-
-    @Test
-    fun withOnlyTheScreenReaderAndAnOptionalLeftNothingIsSuggested() {
         val left = entries.filter { !it.suggested }
         assertEquals(0, DebloatCounts.suggested(left, states))
-    }
-
-    @Test
-    fun aRowOnlySaysWillDisableWhenItIsTicked() {
         assertTrue(DebloatCounts.showsWillDisable(DebloatEntryState.WILL_DISABLE, ticked = true))
         assertFalse(DebloatCounts.showsWillDisable(DebloatEntryState.WILL_DISABLE, ticked = false))
     }

@@ -4,14 +4,17 @@ import com.prototype.tuneupfortv.adb.AdbHealthWatch
 import com.prototype.tuneupfortv.adb.AdbLauncherPort
 import com.prototype.tuneupfortv.adb.AdbLivePackageSource
 import com.prototype.tuneupfortv.adb.AdbPackageCommandSender
+import com.prototype.tuneupfortv.adb.Commands
 import com.prototype.tuneupfortv.adb.FakeAdbClient
 import com.prototype.tuneupfortv.adb.FakeAdbClient.Companion.LIGHT_PACKAGE
-import com.prototype.tuneupfortv.device.LauncherApk
 import com.prototype.tuneupfortv.device.DeviceFailure
 import com.prototype.tuneupfortv.device.DeviceIdentity
 import com.prototype.tuneupfortv.device.DeviceProfiles
 import com.prototype.tuneupfortv.device.DeviceSerial
+import com.prototype.tuneupfortv.device.LauncherApk
+import com.prototype.tuneupfortv.device.PackageName
 import com.prototype.tuneupfortv.device.PackageState
+import com.prototype.tuneupfortv.device.PermissionName
 import com.prototype.tuneupfortv.safety.ActionExecutor
 import com.prototype.tuneupfortv.safety.ActionKind
 import com.prototype.tuneupfortv.safety.ActionOutcome
@@ -95,7 +98,7 @@ class LauncherSwapTest {
     private fun refused(outcome: SwapOutcome): SwapRefusal = (outcome as SwapOutcome.Refused).refusal
 
     @Test
-    fun aFullSwapInstallsTurnsOffInTheSafeOrderAndEndsWithTheNewLauncherAsHome() {
+    fun aFullSwapInstallsTurnsOffInTheSafeOrderAndEndsWithTheNewLauncherAsHomeAndTheUndoPutsEverythingBack() {
         val tv = Tv()
         val outcome = done(tv.swap())
         assertTrue(outcome.unconfirmed.isEmpty())
@@ -114,38 +117,48 @@ class LauncherSwapTest {
         // The undo is on record, and every step says it is done.
         assertNotNull(tv.store.load())
         assertTrue(tv.statuses.values.all { it == SwapStepStatus.DONE })
-        // Nothing was left open in the journal.
         assertTrue(tv.journal.blocking().isEmpty())
-    }
+        assertTrue("no path of the swap uninstalls", tv.fake.sent.none { it.contains("pm uninstall") })
 
-    @Test
-    fun theUndoPutsEverythingBackTheWayItWasAndForgetsTheRecord() {
-        val tv = Tv()
-        tv.swap()
-        val outcome = done(tv.undo())
-        assertFalse(outcome.wifiReminder)
+        val undone = done(tv.undo())
+        assertFalse(undone.wifiReminder)
         listOf(setup, stock, dream).forEach { assertEquals(it, 0, tv.state(it).enabled) }
         assertEquals(stock, tv.fake.home)
         assertNull(tv.fake.screensaver)
         assertNull(tv.store.load())
         // The new launcher stays installed and enabled.
         assertEquals(0, tv.state(LIGHT_PACKAGE).enabled)
-        val order = tv.fake.mutations
-        assertTrue(order.toString(), order.lastIndexOf("default-state $stock") < order.lastIndexOf("default-state $setup"))
+        assertTrue(tv.fake.mutations.toString(), tv.fake.mutations.lastIndexOf("default-state $stock") < tv.fake.mutations.lastIndexOf("default-state $setup"))
+        assertTrue("no path of the undo uninstalls", tv.fake.sent.none { it.contains("pm uninstall") })
+
+        // One lock covers swap and plain actions: afterwards an ordinary action runs and the journal has every step the swap took.
+        assertTrue(tv.journal.entries.map { it.packageId }.containsAll(listOf(setup, stock, dream)))
+        assertTrue((tv.perform(ExecutorHarness.USER_APP, ActionKind.DISABLE) as ActionOutcome.Finished).isClean)
     }
 
     @Test
-    fun anExplicitlyEnabledPackageComesBackExplicitlyEnabled() {
+    fun anExplicitlyEnabledPackageComesBackExplicitlyEnabledAndOnlyTheAccessibilityHelpersComeBackAfterAReinstall() {
         val tv = Tv()
         tv.fake.setState(dream, PackageState(installed = true, enabled = 1, stopped = false))
         tv.swap()
         tv.undo()
         assertEquals(1, tv.state(dream).enabled)
         assertTrue(tv.fake.mutations.contains("enable $dream"))
+
+        val helpers = Tv()
+        helpers.fake.accessibility = "com.other/.Svc:${LIGHT_PACKAGE}/.HomeKeyService"
+        helpers.fake.installDropsAccessibility = true
+        done(helpers.swap())
+        assertEquals("com.other/.Svc:${LIGHT_PACKAGE}/.HomeKeyService", helpers.fake.accessibility)
+        // When there were none, the setting is not touched at all.
+        val plain = Tv().also { it.fake.accessibility = "com.other/.Svc" }
+        done(plain.swap())
+        assertEquals("com.other/.Svc", plain.fake.accessibility)
+        assertTrue(plain.fake.mutations.none { it.startsWith("accessibility") })
     }
 
     @Test
-    fun ifHomeDoesNotMoveTheStockLauncherAndTheSetupAppComeBackAndNothingElseIsTurnedOff() {
+    fun ifHomeDoesNotMoveTheStockLauncherAndTheSetupAppComeBackAndAFailedRollbackNeverTurnsTheSetupAppOn() {
         val tv = Tv()
         tv.fake.setHomeIgnored = true
         val outcome = stopped(tv.swap())
@@ -156,39 +169,68 @@ class LauncherSwapTest {
         // The screensaver of the stock launcher was never touched.
         assertEquals(0, tv.state(dream).enabled)
         assertEquals(stock, tv.fake.home)
-    }
 
-    @Test
-    fun aRollbackThatCannotPutTheStockLauncherBackNeverTurnsTheSetupAppOn() {
-        val tv = Tv()
-        tv.fake.setHomeIgnored = true
+        val stuck = Tv()
+        stuck.fake.setHomeIgnored = true
         // The stock launcher cannot be restored: the shell refuses to touch it.
-        tv.fake.onMutation = { packageId, operation ->
-            if (packageId == stock && operation == "disable-user") tv.fake.setState(stock, PackageState(installed = true, enabled = 2, stopped = false))
+        stuck.fake.onMutation = { packageId, operation ->
+            if (packageId == stock && operation == "disable-user") stuck.fake.setState(stock, PackageState(installed = true, enabled = 2, stopped = false))
         }
-        val outcome = stopped(tv.swap())
-        assertTrue(outcome.rollbackIncomplete)
-        assertEquals(3, tv.state(setup).enabled)
-        assertFalse(tv.fake.mutations.contains("default-state $setup"))
+        val incomplete = stopped(stuck.swap())
+        assertTrue(incomplete.rollbackIncomplete)
+        assertEquals(3, stuck.state(setup).enabled)
+        assertFalse(stuck.fake.mutations.contains("default-state $setup"))
     }
 
     @Test
-    fun aDeviceWithoutAReliableSerialIsLeftAlone() {
-        val tv = Tv(DeviceIdentity("Sony", "BRAVIA_BF1", "0123456789ABCDEF", 31))
-        assertEquals(SwapRefusal.UnreliableDevice, refused(tv.swap()))
-        tv.assertNothingSent()
-        assertNull(tv.store.load())
-    }
+    fun theSwapIsRefusedBeforeAnythingIsSentWhenTheTvIsNotSafeToChange() {
+        val generic = Tv(DeviceIdentity("Sony", "BRAVIA_BF1", "0123456789ABCDEF", 31))
+        assertEquals(SwapRefusal.UnreliableDevice, refused(generic.swap()))
+        generic.assertNothingSent()
+        assertNull(generic.store.load())
 
-    @Test
-    fun anOpenEntryHoldsTheSwapBackBeforeAnythingIsWritten() {
-        val tv = Tv()
-        tv.journal.add(
+        val open = Tv()
+        open.journal.add(
             JournalEntry("open", 1L, ExecutorHarness.USER_APP, ActionKind.DISABLE, PackageState(true, 0, false), PackageState(true, 3, false), listOf(Operation.DISABLE_USER), status = EntryStatus.NEEDS_REVIEW),
         )
-        assertEquals(SwapRefusal.OpenEntries, refused(tv.swap()))
-        tv.assertNothingSent()
-        assertNull(tv.store.load())
+        assertEquals(SwapRefusal.OpenEntries, refused(open.swap()))
+        open.assertNothingSent()
+        assertNull(open.store.load())
+
+        val persistent = Tv()
+        persistent.fake.markPersistent(stock)
+        val guarded = refused(persistent.swap()) as SwapRefusal.Guarded
+        assertEquals(stock, guarded.packageId)
+        assertEquals(RejectReason.ESSENTIAL, guarded.reason)
+        persistent.assertNothingSent()
+        assertEquals(0, persistent.state(setup).enabled)
+
+        val unknownHome = Tv()
+        unknownHome.fake.addPackage("com.duokan.factorytest", PackageState(true, 0, false))
+        unknownHome.fake.homeCapable += "com.duokan.factorytest"
+        val scope = refused(unknownHome.swap()) as SwapRefusal.Scope
+        assertEquals(ScopeProblem.UNKNOWN_HOME_CANDIDATE, scope.problem)
+        unknownHome.assertNothingSent()
+
+        listOf(PackageState(true, 0, false), PackageState(true, 3, false)).forEach { state ->
+            val remover = Tv()
+            remover.fake.addPackage("com.nes.coreservice", state)
+            val refusal = refused(remover.swap()) as SwapRefusal.Scope
+            assertEquals(ScopeProblem.HOME_REMOVER, refusal.problem)
+            assertEquals("com.nes.coreservice", refusal.detail)
+            remover.assertNothingSent()
+        }
+
+        val nokia = Tv()
+        nokia.fake.addPackage("com.nes.coreservice", PackageState(true, 0, false))
+        nokia.fake.sectionOutputOverrides["product_name"] = "SEI804NK"
+        nokia.swap()
+        assertEquals("the Nokia 8010 carries that service but the swap still runs", LIGHT_PACKAGE, nokia.fake.home)
+
+        val offline = Tv()
+        offline.fake.failure = DeviceFailure.Unreachable
+        assertTrue("a lost connection before anything is sent is a refusal, not a stop", refused(offline.swap()) is SwapRefusal.Device)
+        assertNull(offline.store.load())
     }
 
     @Test
@@ -205,94 +247,37 @@ class LauncherSwapTest {
     }
 
     @Test
-    fun aPersistentStockLauncherIsFoundBeforeTheSetupAppIsTurnedOff() {
+    fun theGuardKeepsTheSetupAppOffWhileNoStockLauncherCanTakeHomeAndAStockLauncherIsNotUninstalledWhileTheSwapIsOnRecord() {
         val tv = Tv()
-        tv.fake.markPersistent(stock)
-        val refusal = refused(tv.swap()) as SwapRefusal.Guarded
-        assertEquals(stock, refusal.packageId)
-        assertEquals(RejectReason.ESSENTIAL, refusal.reason)
-        tv.assertNothingSent()
-        assertEquals(0, tv.state(setup).enabled)
-    }
-
-    @Test
-    fun anUnknownHomeCandidateRefusesTheSwapWithTheReason() {
-        val tv = Tv()
-        tv.fake.addPackage("com.duokan.factorytest", PackageState(true, 0, false))
-        tv.fake.homeCapable += "com.duokan.factorytest"
-        val refusal = refused(tv.swap()) as SwapRefusal.Scope
-        assertEquals(ScopeProblem.UNKNOWN_HOME_CANDIDATE, refusal.problem)
-        tv.assertNothingSent()
-    }
-
-    @Test
-    fun aTvWhoseFirmwareUninstallsAddedLaunchersIsRefusedBeforeAnythingChanges() {
-        listOf(PackageState(true, 0, false), PackageState(true, 3, false)).forEach { state ->
-            val tv = Tv()
-            tv.fake.addPackage("com.nes.coreservice", state)
-            val refusal = refused(tv.swap()) as SwapRefusal.Scope
-            assertEquals(ScopeProblem.HOME_REMOVER, refusal.problem)
-            assertEquals("com.nes.coreservice", refusal.detail)
-            tv.assertNothingSent()
-        }
-    }
-
-    @Test
-    fun theNokia8010CarriesThatServiceButTheSwapStillRuns() {
-        val tv = Tv()
-        tv.fake.addPackage("com.nes.coreservice", PackageState(true, 0, false))
-        tv.fake.sectionOutputOverrides["product_name"] = "SEI804NK"
-        assertEquals(LIGHT_PACKAGE, tv.swap().let { tv.fake.home })
-    }
-
-    @Test
-    fun theSetupAppCannotBeTurnedOnWhileNoStockLauncherCanTakeHome() {
-        val tv = Tv()
+        tv.fake.addPackage("com.google.android.tvlauncher", PackageState(true, 0, false))
         tv.swap()
         // Stock launcher off, the setup app off: turning the setup app on alone is the crash loop.
         assertEquals(ActionOutcome.Rejected(RejectReason.WOULD_CRASH_LOOP), tv.perform(setup, ActionKind.RESTORE))
         assertEquals(3, tv.state(setup).enabled)
+        assertEquals(ActionOutcome.Rejected(RejectReason.LAUNCHER_SWAP_ACTIVE), tv.perform("com.google.android.tvlauncher", ActionKind.UNINSTALL))
+        assertEquals(true, tv.state("com.google.android.tvlauncher").installed)
         // Once the stock launcher is back, it is allowed.
         assertTrue((tv.perform(stock, ActionKind.RESTORE) as ActionOutcome.Finished).isClean)
         assertTrue((tv.perform(setup, ActionKind.RESTORE) as ActionOutcome.Finished).isClean)
-    }
 
-    @Test
-    fun theSetupAppCannotBeTurnedOnWhileATurnOffOfTheStockLauncherMayStillLand() {
-        val tv = Tv()
-        tv.fake.setState(setup, PackageState(installed = true, enabled = 3, stopped = false))
-        tv.journal.add(
+        val late = Tv()
+        late.fake.setState(setup, PackageState(installed = true, enabled = 3, stopped = false))
+        late.journal.add(
             JournalEntry("late", 1L, stock, ActionKind.DISABLE, PackageState(true, 0, false), PackageState(true, 3, false), listOf(Operation.DISABLE_USER), status = EntryStatus.PENDING, uncertainSend = true),
         )
-        assertEquals(ActionOutcome.Rejected(RejectReason.WOULD_CRASH_LOOP), tv.perform(setup, ActionKind.RESTORE))
-        assertEquals(3, tv.state(setup).enabled)
+        assertEquals("a turn off of the stock launcher may still land", ActionOutcome.Rejected(RejectReason.WOULD_CRASH_LOOP), late.perform(setup, ActionKind.RESTORE))
+        assertEquals(3, late.state(setup).enabled)
     }
 
     @Test
-    fun aStockLauncherIsNotUninstalledWhileTheSwapIsOnRecord() {
+    fun aFailedInstallTouchesNothingOfTheStockSideAndNeverUninstalls() {
         val tv = Tv()
-        tv.fake.addPackage("com.google.android.tvlauncher", PackageState(true, 0, false))
-        // Nothing on record: the usual rules decide.
-        tv.swap()
-        assertEquals(ActionOutcome.Rejected(RejectReason.LAUNCHER_SWAP_ACTIVE), tv.perform("com.google.android.tvlauncher", ActionKind.UNINSTALL))
-        assertEquals(true, tv.state("com.google.android.tvlauncher").installed)
-    }
-
-    @Test
-    fun noPathOfTheSwapOrTheUndoSendsAnUninstall() {
-        val tv = Tv()
-        tv.swap()
-        tv.undo()
-        assertTrue(tv.fake.sent.none { it.contains("pm uninstall") })
         tv.fake.installExit = 1
-        val second = Tv()
-        second.fake.installExit = 1
-        val outcome = stopped(second.swap())
+        val outcome = stopped(tv.swap())
         assertEquals(SwapStep.INSTALL, outcome.step)
         assertEquals(StopCause.FAILED, outcome.cause)
-        assertTrue(second.fake.sent.none { it.contains("uninstall") })
-        // The stock launcher and the setup app were never touched.
-        listOf(setup, stock, dream).forEach { assertEquals(it, 0, second.state(it).enabled) }
+        assertTrue(tv.fake.sent.none { it.contains("uninstall") })
+        listOf(setup, stock, dream).forEach { assertEquals(it, 0, tv.state(it).enabled) }
     }
 
     @Test
@@ -314,20 +299,6 @@ class LauncherSwapTest {
         assertTrue(tv.fake.mutations.contains("set-home ${LauncherPackages.HOME_COMPONENT}"))
         // Nothing of the stock side was touched by an update.
         listOf(setup, stock, dream).forEach { assertEquals(it, 0, tv.state(it).enabled) }
-    }
-
-    @Test
-    fun theAccessibilityHelpersAndOnlyThoseComeBackAfterAReinstall() {
-        val tv = Tv()
-        tv.fake.accessibility = "com.other/.Svc:${LIGHT_PACKAGE}/.HomeKeyService"
-        tv.fake.installDropsAccessibility = true
-        done(tv.swap())
-        assertEquals("com.other/.Svc:${LIGHT_PACKAGE}/.HomeKeyService", tv.fake.accessibility)
-        // When there were none, the setting is not touched at all.
-        val plain = Tv().also { it.fake.accessibility = "com.other/.Svc" }
-        done(plain.swap())
-        assertEquals("com.other/.Svc", plain.fake.accessibility)
-        assertTrue(plain.fake.mutations.none { it.startsWith("accessibility") })
     }
 
     @Test
@@ -353,11 +324,7 @@ class LauncherSwapTest {
     @Test
     fun anOptionalPermissionThatIsRefusedIsNotedAndTheSwapGoesOn() {
         val tv = Tv()
-        val grant = com.prototype.tuneupfortv.adb.Commands.grant(
-            com.prototype.tuneupfortv.device.PackageName(LIGHT_PACKAGE),
-            com.prototype.tuneupfortv.device.PermissionName("android.permission.READ_TV_LISTINGS"),
-            DeviceSerial(tv.fake.identity.serial),
-        )
+        val grant = Commands.grant(PackageName(LIGHT_PACKAGE), PermissionName("android.permission.READ_TV_LISTINGS"), DeviceSerial(tv.fake.identity.serial))
         tv.fake.exitCodeOverrides[grant.line] = 255
         val outcome = done(tv.swap())
         assertEquals(setOf(SwapStep.PERMISSIONS), outcome.unconfirmed)
@@ -375,22 +342,5 @@ class LauncherSwapTest {
         // An unreadable answer counts as possibly its own: the warning is shown rather than skipped.
         val unreadable = Tv().also { it.fake.sectionExitOverrides["wifi_owners"] = 1 }
         assertTrue((unreadable.preview() as SwapPreview.Ready).plan.wifiWarning)
-    }
-
-    @Test
-    fun aLostConnectionBeforeAnythingIsSentIsARefusalNotAStop() {
-        val tv = Tv()
-        tv.fake.failure = DeviceFailure.Unreachable
-        assertTrue(refused(tv.swap()) is SwapRefusal.Device)
-        assertNull(tv.store.load())
-    }
-
-    @Test
-    fun theSwapHoldsTheLockOfChangesAndAPlainActionWaitsForItsTurn() {
-        // One lock covers both: after the swap an ordinary action runs normally, and the journal has every step the swap took.
-        val tv = Tv()
-        done(tv.swap())
-        assertTrue(tv.journal.entries.map { it.packageId }.containsAll(listOf(setup, stock, dream)))
-        assertTrue((tv.perform(ExecutorHarness.USER_APP, ActionKind.DISABLE) as ActionOutcome.Finished).isClean)
     }
 }

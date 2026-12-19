@@ -1,16 +1,21 @@
 package com.prototype.tuneupfortv
 
 import com.prototype.tuneupfortv.ExecutorHarness.Companion.PERSISTENT
+import com.prototype.tuneupfortv.ExecutorHarness.Companion.SECOND_USER_APP
 import com.prototype.tuneupfortv.ExecutorHarness.Companion.USER_APP
 import com.prototype.tuneupfortv.adb.AdbDeviceGateway
 import com.prototype.tuneupfortv.adb.FakeAdbClient
 import com.prototype.tuneupfortv.device.Category
 import com.prototype.tuneupfortv.device.DeviceFailure
+import com.prototype.tuneupfortv.device.PackageState
 import com.prototype.tuneupfortv.safety.ActionKind
 import com.prototype.tuneupfortv.safety.ActionOutcome
 import com.prototype.tuneupfortv.session.DeviceSession
 import com.prototype.tuneupfortv.session.SessionProblem
 import com.prototype.tuneupfortv.session.SessionState
+import com.prototype.tuneupfortv.session.SharedDeviceState
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -18,7 +23,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import com.prototype.tuneupfortv.session.SharedDeviceState
 
 class SessionTest {
     private val fake: FakeAdbClient = FakeAdbClient(FixtureSnapshot::read)
@@ -39,7 +43,22 @@ class SessionTest {
     private fun connected(): SessionState.Connected = session.state.value as SessionState.Connected
 
     @Test
-    fun connectingReadsTheDeviceAndClassifiesEveryPackage() {
+    fun connectingReadsTheDeviceAndClassifiesEveryPackageWhileAFailureCarriesItsReasonAndACorruptJournalNeverStartsEmpty() {
+        fake.failure = DeviceFailure.Unreachable
+        runBlocking { session.connect() }
+        assertEquals(SessionState.Failed(DeviceFailure.Unreachable, null), session.state.value)
+
+        // A device waiting for the user to allow debugging is not a failure.
+        fake.failure = DeviceFailure.Timeout
+        runBlocking { session.connect() }
+        assertEquals(SessionState.NeedsAuthorization, session.state.value)
+
+        fake.failure = null
+        journalStore.failOnLoad = true
+        runBlocking { session.connect() }
+        assertTrue(session.state.value is SessionState.Failed)
+
+        journalStore.failOnLoad = false
         runBlocking { session.connect() }
         val state = connected()
         assertEquals(state.snapshot.packages.size, state.classifications.size)
@@ -49,36 +68,20 @@ class SessionTest {
     }
 
     @Test
-    fun anUnreachableDeviceIsAFailureWithItsReason() {
-        fake.failure = DeviceFailure.Unreachable
+    fun aChangeShowsUpInTheJournalOfTheStateAndAJournalThatCannotBeWrittenIsReportedAndNothingIsChanged() {
         runBlocking { session.connect() }
-        assertEquals(SessionState.Failed(DeviceFailure.Unreachable, null), session.state.value)
-    }
-
-    @Test
-    fun aDeviceWaitingForTheUserToAllowDebuggingIsNotAFailure() {
-        fake.failure = DeviceFailure.Timeout
-        runBlocking { session.connect() }
-        assertEquals(SessionState.NeedsAuthorization, session.state.value)
-    }
-
-    @Test
-    fun aCorruptJournalStopsTheConnectionInsteadOfStartingEmpty() {
-        journalStore.failOnLoad = true
-        runBlocking { session.connect() }
-        assertTrue(session.state.value is SessionState.Failed)
-    }
-
-    @Test
-    fun aChangeShowsUpInTheJournalOfTheState() {
-        runBlocking { session.connect() }
-        val outcome = runBlocking { session.perform(USER_APP, ActionKind.DISABLE) }
-        assertTrue(outcome is ActionOutcome.Finished)
+        assertTrue(runBlocking { session.perform(USER_APP, ActionKind.DISABLE) } is ActionOutcome.Finished)
         assertEquals(1, connected().journalEntries.size)
+
+        journalStore.savesLeft = 0
+        val outcome = runBlocking { session.perform(SECOND_USER_APP, ActionKind.DISABLE) }
+        assertTrue(outcome is ActionOutcome.JournalFailed)
+        assertTrue(SessionProblem.JOURNAL_NOT_WRITTEN in connected().problems)
+        assertEquals("only the first change reached the TV", listOf("disable-user $USER_APP"), fake.mutations)
     }
 
     @Test
-    fun aRefreshThatFailsKeepsWhatWasReadAndSaysSo() {
+    fun aRefreshThatFailsKeepsWhatWasReadAndSaysSoAndOneThatWorksPicksUpChangesMadeOutsideTheApp() {
         runBlocking { session.connect() }
         val before = connected().snapshot
         fake.failure = DeviceFailure.Unreachable
@@ -87,31 +90,16 @@ class SessionTest {
         assertEquals(before, after.snapshot)
         assertFalse(after.refreshing)
         assertTrue(SessionProblem.REFRESH_FAILED in after.problems)
+
         fake.failure = null
+        fake.setState(USER_APP, PackageState(installed = true, enabled = 3, stopped = false))
         runBlocking { session.refresh() }
         assertFalse(SessionProblem.REFRESH_FAILED in connected().problems)
-    }
-
-    @Test
-    fun aRefreshPicksUpChangesMadeOutsideTheApp() {
-        runBlocking { session.connect() }
-        fake.setState(USER_APP, com.prototype.tuneupfortv.device.PackageState(installed = true, enabled = 3, stopped = false))
-        runBlocking { session.refresh() }
         assertEquals(3, connected().snapshot.packages.single { it.id == USER_APP }.state?.enabled)
     }
 
     @Test
-    fun aJournalThatCannotBeWrittenIsReportedAndNothingIsChanged() {
-        runBlocking { session.connect() }
-        journalStore.savesLeft = 0
-        val outcome = runBlocking { session.perform(USER_APP, ActionKind.DISABLE) }
-        assertTrue(outcome is ActionOutcome.JournalFailed)
-        assertTrue(SessionProblem.JOURNAL_NOT_WRITTEN in connected().problems)
-        assertTrue(fake.mutations.isEmpty())
-    }
-
-    @Test
-    fun aCategoryChoiceIsAppliedAndRememberedButNeverForAnEssentialPackage() {
+    fun aCategoryChoiceIsAppliedAndRememberedButNeverForAnEssentialPackageAndOneThatCannotBeStoredKeepsTheOldCategory() {
         runBlocking { session.connect() }
         runBlocking { session.setOverride(USER_APP, Category.VENDOR_SERVICE) }
         assertEquals(Category.VENDOR_SERVICE, connected().classifications.getValue(USER_APP).category)
@@ -119,29 +107,15 @@ class SessionTest {
         runBlocking { session.setOverride(PERSISTENT, Category.USER_INSTALLED) }
         assertEquals(Category.ESSENTIAL, connected().classifications.getValue(PERSISTENT).category)
         assertFalse(PERSISTENT in classificationStorage.overrides)
-    }
 
-    @Test
-    fun aChoiceThatCannotBeStoredKeepsTheOldCategoryAndSaysSo() {
-        runBlocking { session.connect() }
-        val before = connected().classifications.getValue(USER_APP).category
         classificationStorage.failOnSave = true
-        runBlocking { session.setOverride(USER_APP, Category.VENDOR_SERVICE) }
-        assertEquals(before, connected().classifications.getValue(USER_APP).category)
+        runBlocking { session.setOverride(USER_APP, Category.USER_INSTALLED) }
+        assertEquals(Category.VENDOR_SERVICE, connected().classifications.getValue(USER_APP).category)
         assertTrue(SessionProblem.CHOICE_NOT_SAVED in connected().problems)
     }
 
     @Test
-    fun closingReleasesTheConnectionAndForgetsTheState() {
-        runBlocking { session.connect() }
-        session.close()
-        assertEquals(SessionState.Idle, session.state.value)
-        assertEquals(1, closed)
-        assertNull("nothing can be done once closed", runBlocking { session.perform(USER_APP, ActionKind.DISABLE) })
-    }
-
-    @Test
-    fun healthIsReadAndTheFirstLookOfTheSessionIsKept() {
+    fun healthIsReadWithTheFirstLookKeptRecentCrashesCountedAnUnreadableCrashLogUnknownAndAFailedReadKeepsTheLastLook() {
         runBlocking { session.connect() }
         fake.cpuBusyPercent = 10
         runBlocking { session.readHealth() }
@@ -153,38 +127,23 @@ class SessionTest {
         assertFalse(health.reading)
         assertTrue(health.now!!.memoryAvailableKb!! > 0)
         assertEquals(0, health.now!!.crashes)
-    }
 
-    @Test
-    fun recentCrashesAreCounted() {
-        runBlocking { session.connect() }
         fake.crashes += fake.clockSeconds - 5 to "E AndroidRuntime: FATAL EXCEPTION: main"
         runBlocking { session.readHealth() }
         assertEquals(1, connected().health.now?.crashes)
         assertEquals(1, connected().health.now?.crashSample?.size)
-    }
 
-    @Test
-    fun aCrashLogThatCannotBeReadIsUnknownNeverZero() {
-        runBlocking { session.connect() }
         fake.crashLogFails = true
         runBlocking { session.readHealth() }
         assertNull(connected().health.now?.crashes)
         assertTrue("the other measures are still shown", connected().health.now?.memoryAvailableKb != null)
-    }
 
-    @Test
-    fun aHealthReadThatFailsIsReportedAndKeepsTheLastLook() {
-        runBlocking { session.connect() }
-        runBlocking { session.readHealth() }
-        val before = connected().health.now
+        val last = connected().health.now
         fake.failure = DeviceFailure.Unreachable
         runBlocking { session.readHealth() }
-        assertEquals(before, connected().health.now)
+        assertEquals(last, connected().health.now)
         assertTrue(SessionProblem.HEALTH_NOT_READ in connected().problems)
     }
-
-    // region what every session of the process shares
 
     private fun newSession(shared: SharedDeviceState, closeInBackground: (Runnable) -> Unit = { it.run() }): DeviceSession =
         DeviceSession(
@@ -199,22 +158,17 @@ class SessionTest {
         )
 
     @Test
-    fun aNewSessionSeesTheEntriesTheOldOneWroteBecauseTheyShareTheJournal() {
+    fun aNewSessionSeesTheEntriesTheOldOneWroteBecauseTheyShareTheJournalAndAnUnreadableJournalIsNotCached() {
         val shared = SharedDeviceState(journalStore)
         val first = newSession(shared)
         runBlocking { first.connect() }
-        runBlocking { first.perform(ExecutorHarness.USER_APP, ActionKind.DISABLE) }
+        runBlocking { first.perform(USER_APP, ActionKind.DISABLE) }
         // The old session is replaced while its change is still in the journal: the new one starts from the same list.
         val second = newSession(shared)
         runBlocking { second.connect() }
-        val entries = (second.state.value as SessionState.Connected).journalEntries
-        assertEquals(listOf(ExecutorHarness.USER_APP), entries.map { it.packageId })
-    }
+        assertEquals(listOf(USER_APP), (second.state.value as SessionState.Connected).journalEntries.map { it.packageId })
 
-    @Test
-    fun aJournalThatCannotBeReadIsNotCachedSoTheRetryReadsItAgain() {
-        val shared = SharedDeviceState(journalStore)
-        val retrying = newSession(shared)
+        val retrying = newSession(SharedDeviceState(journalStore))
         journalStore.failOnLoad = true
         runBlocking { retrying.connect() }
         assertTrue(retrying.state.value is SessionState.Failed)
@@ -224,21 +178,22 @@ class SessionTest {
     }
 
     @Test
-    fun closingWaitsForAChangeThatIsStillRunningBeforeCuttingTheConnection() {
+    fun closingReleasesTheConnectionAndForgetsTheStateAndWaitsForAChangeThatIsStillRunningBeforeCuttingTheConnection() {
+        runBlocking { session.connect() }
+        session.close()
+        assertEquals(SessionState.Idle, session.state.value)
+        assertEquals(1, closed)
+        assertNull("nothing can be done once closed", runBlocking { session.perform(USER_APP, ActionKind.DISABLE) })
+
         val shared = SharedDeviceState(journalStore)
-        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-        val closing = newSession(shared) { runnable -> Thread { runnable.run(); finished.set(true) }.start() }
+        val finished = CountDownLatch(1)
+        val closing = newSession(shared) { runnable -> Thread { runnable.run(); finished.countDown() }.start() }
         runBlocking { closing.connect() }
         // A change holds the lock of the whole process.
         runBlocking { shared.mutex.lock() }
         closing.close()
-        Thread.sleep(150)
-        assertFalse("the connection was cut while a change was running", finished.get())
+        assertFalse("the connection was cut while a change was running", finished.await(100, TimeUnit.MILLISECONDS))
         shared.mutex.unlock()
-        val deadline = System.currentTimeMillis() + 5_000
-        while (!finished.get() && System.currentTimeMillis() < deadline) Thread.sleep(5)
-        assertTrue(finished.get())
+        assertTrue(finished.await(5, TimeUnit.SECONDS))
     }
-
-    // endregion
 }

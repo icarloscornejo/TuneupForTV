@@ -31,27 +31,18 @@ class DependencyRulesTest {
     )
 
     @Test
-    fun theDeviceModelKnowsNothingOfAdbStorageOrAndroid() = assertNoImports("device", outerLayers)
+    fun theDeviceModelTheSafetyLogicAndTheSpeedTestKnowNothingOfAdbStorageOrAndroid() {
+        listOf("device", "safety", "speedtest").forEach { assertNoImports(it, outerLayers) }
+    }
 
     @Test
-    fun theSafetyLogicKnowsNothingOfAdbStorageOrAndroid() = assertNoImports("safety", outerLayers)
-
-    @Test
-    fun theSpeedTestKnowsNothingOfAdbStorageOrAndroid() = assertNoImports("speedtest", outerLayers)
-
-    @Test
-    fun theSessionKnowsNothingOfAdbOrAndroid() =
+    fun theSessionAndTheUiStayOffAdbAndOnlyTheAdbAdaptersTouchDadb() {
         assertNoImports("session", listOf("com.prototype.tuneupfortv.adb.", "com.prototype.tuneupfortv.store.", "com.prototype.tuneupfortv.ui.", "android.", "androidx.", "dadb."))
+        assertNoImports("ui", listOf("com.prototype.tuneupfortv.adb.", "com.prototype.tuneupfortv.store.JsonStore", "dadb."))
 
-    @Test
-    fun onlyTheAdbAdaptersTouchDadb() {
         val offenders = sourceRoot.walkTopDown().filter { it.extension == "kt" }
             .filter { file -> file.readLines().any { it.startsWith("import dadb.") } }
             .map { it.name }.toSet()
         assertTrue("$offenders", offenders.all { it in setOf("DadbAdbClient.kt", "AdbKeys.kt") })
     }
-
-    @Test
-    fun theUiDoesNotReachIntoAdbOrStorage() =
-        assertNoImports("ui", listOf("com.prototype.tuneupfortv.adb.", "com.prototype.tuneupfortv.store.JsonStore", "dadb."))
 }

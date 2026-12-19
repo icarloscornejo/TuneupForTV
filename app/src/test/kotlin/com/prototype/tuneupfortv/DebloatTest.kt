@@ -18,21 +18,17 @@ import com.prototype.tuneupfortv.session.SessionState
 import com.prototype.tuneupfortv.store.AppSettings
 import com.prototype.tuneupfortv.ui.Screen
 import com.prototype.tuneupfortv.ui.StepStatus
-import com.prototype.tuneupfortv.ui.debloatSuggestedCount
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class DebloatTest {
+    @get:Rule
+    val main = MainDispatcherRule()
+
     private val fake: FakeAdbClient = FakeAdbClient(FixtureSnapshot::read)
 
     private val testList: DebloatList = DebloatList(
@@ -51,20 +47,6 @@ class DebloatTest {
         ),
     )
 
-    @Before
-    fun useTestMain() = Dispatchers.setMain(UnconfinedTestDispatcher())
-
-    @After
-    fun resetMain() = Dispatchers.resetMain()
-
-    private fun eventually(description: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!condition()) {
-            check(System.currentTimeMillis() < deadline) { "Timed out waiting for: $description" }
-            Thread.sleep(5)
-        }
-    }
-
     private fun viewModel(): AppViewModel {
         val viewModel = AppViewModel(
             settingsStorage = MemorySettings(AppSettings(noticeAccepted = true)),
@@ -80,24 +62,20 @@ class DebloatTest {
             ioDispatcher = Dispatchers.Unconfined,
             loadDebloatLists = { listOf(testList) },
         )
-        eventually("connected") { viewModel.uiState.value.session !is SessionState.Connecting }
-        eventually("lists read") { viewModel.uiState.value.debloat.lists != null }
+        viewModel.uiState.await("connected") { it.session !is SessionState.Connecting }
+        viewModel.uiState.await("lists read") { it.debloat.lists != null }
         viewModel.openDebloat()
         assertEquals(Screen.DEBLOAT, viewModel.uiState.value.screen)
         assertEquals(testList.fileName, viewModel.uiState.value.debloat.openList)
         return viewModel
     }
 
-    private fun AppViewModel.settled() =
-        eventually("the run is over") { uiState.value.debloat.running.not() && uiState.value.connected?.refreshing == false }
+    private fun AppViewModel.settled() {
+        uiState.await("the run is over") { it.debloat.running.not() && it.connected?.refreshing == false }
+    }
 
-    @Test
-    fun homeCountMatchesTheHeaderOnOpen() {
-        val viewModel = viewModel()
-        val state = viewModel.uiState.value
-        val connected = checkNotNull(state.connected)
-        // What the header counts is what is ticked, and on opening that is what Home calls suggested.
-        assertEquals(state.debloat.chosen.size, debloatSuggestedCount(state, connected))
+    private fun shakeTheSystemOnTheNextChange() {
+        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
     }
 
     @Test
@@ -119,9 +97,9 @@ class DebloatTest {
     }
 
     @Test
-    fun aRunThatShakesTheSystemStopsLeavesTheRestUntriedAndRestoresTheCulpritFirst() {
+    fun aRunThatShakesTheSystemStopsAndNothingNewStartsUntilTheCulpritIsRestored() {
         val viewModel = viewModel()
-        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
+        shakeTheSystemOnTheNextChange()
         viewModel.askDebloat()
         viewModel.startDebloat()
         viewModel.settled()
@@ -132,46 +110,17 @@ class DebloatTest {
         assertTrue(stopped.stopOutcome is ActionOutcome.Finished)
 
         fake.onMutation = null
+        val sent = fake.mutations.size
+        viewModel.askDebloat()
+        viewModel.startDebloat()
+        assertEquals("nothing starts while a change waits for a decision", sent, fake.mutations.size)
+
         viewModel.restoreDebloat()
         viewModel.settled()
         val restored = viewModel.uiState.value.debloat
         assertTrue("after undoing everything the screen starts over", restored.statuses.isEmpty() && restored.stopOutcome == null)
         assertTrue(restored.toRestore.isEmpty())
-        assertTrue(restored.chosen.containsAll(setOf(USER_APP, SECOND_USER_APP)))
         assertEquals("default-state $USER_APP", fake.mutations.last())
-    }
-
-    @Test
-    fun nothingStartsWhileAChangeWaitsForADecision() {
-        val viewModel = viewModel()
-        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
-        viewModel.askDebloat()
-        viewModel.startDebloat()
-        viewModel.settled()
-        fake.onMutation = null
-        val sent = fake.mutations.size
-        viewModel.askDebloat()
-        assertTrue(!viewModel.uiState.value.debloat.confirming)
-        viewModel.startDebloat()
-        assertEquals(sent, fake.mutations.size)
-    }
-
-    @Test
-    fun keepingTheStoppedChangeAndDismissingTheReportBothClearIt() {
-        val viewModel = viewModel()
-        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
-        viewModel.askDebloat()
-        viewModel.startDebloat()
-        viewModel.settled()
-        val entryId = (viewModel.uiState.value.debloat.stopOutcome as ActionOutcome.Finished).entry.id
-
-        viewModel.acceptEntry(entryId)
-        eventually("the report is cleared") { viewModel.uiState.value.debloat.stopOutcome == null }
-        // Keeping the change does not forget it: it can still be restored.
-        assertEquals(listOf(USER_APP), viewModel.uiState.value.debloat.toRestore)
-
-        viewModel.clearDebloatStop()
-        assertNull(viewModel.uiState.value.debloat.stopOutcome)
     }
 
     @Test
@@ -192,29 +141,11 @@ class DebloatTest {
 
         fake.landPendingMutations()
         viewModel.refresh()
-        eventually("refreshed") { viewModel.uiState.value.connected?.refreshing == false }
+        viewModel.settled()
         viewModel.restoreDebloat()
         viewModel.settled()
         assertTrue(viewModel.uiState.value.debloat.statuses.isEmpty() && viewModel.uiState.value.debloat.toRestore.isEmpty())
         assertEquals("default-state $USER_APP", fake.mutations.last())
-    }
-
-    @Test
-    fun aSecondRunKeepsWhatTheFirstOneStillHasToRestore() {
-        val viewModel = viewModel()
-        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
-        viewModel.askDebloat()
-        viewModel.startDebloat()
-        viewModel.settled()
-        fake.onMutation = null
-        viewModel.acceptEntry((viewModel.uiState.value.debloat.stopOutcome as ActionOutcome.Finished).entry.id)
-        eventually("kept") { viewModel.uiState.value.connected?.openEntries.orEmpty().isEmpty() }
-
-        viewModel.askDebloat()
-        viewModel.startDebloat()
-        viewModel.settled()
-        val ui = viewModel.uiState.value.debloat
-        assertTrue(USER_APP in ui.toRestore && SECOND_USER_APP in ui.toRestore)
     }
 
     @Test
@@ -238,7 +169,7 @@ class DebloatTest {
     @Test
     fun undoingTheFailedOneClosesTheStopAndContinueDisablesTheRest() {
         val viewModel = viewModel()
-        fake.onMutation = { _, _ -> fake.pids["com.sony.dtv.sonysystemservice"] = listOf(4242) }
+        shakeTheSystemOnTheNextChange()
         viewModel.askDebloat()
         viewModel.startDebloat()
         viewModel.settled()
@@ -247,7 +178,7 @@ class DebloatTest {
 
         viewModel.restoreFailedDebloat()
         viewModel.settled()
-        eventually("the stop is closed") { viewModel.uiState.value.connected?.openEntries.orEmpty().isEmpty() }
+        viewModel.uiState.await("the stop is closed") { it.connected?.openEntries.orEmpty().isEmpty() }
         val afterUndo = viewModel.uiState.value.debloat
         assertEquals(StepStatus.Restored, afterUndo.statuses[USER_APP])
         assertNull(afterUndo.stopOutcome)

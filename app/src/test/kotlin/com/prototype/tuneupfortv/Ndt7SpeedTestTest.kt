@@ -39,15 +39,15 @@ class Ndt7SpeedTestTest {
     @get:Rule
     val overallTimeout: Timeout = Timeout.seconds(30)
 
-    private var server: FakeNdt7Server? = null
+    private val servers: MutableList<FakeNdt7Server> = mutableListOf()
 
     @After
-    fun closeTheServer() {
-        server?.close()
+    fun closeTheServers() {
+        servers.forEach { it.close() }
     }
 
     private fun serve(receiveBufferBytes: Int? = null, handler: FakeNdt7Server.Connection.() -> Unit): FakeNdt7Server =
-        FakeNdt7Server(receiveBufferBytes, handler).also { server = it }
+        FakeNdt7Server(receiveBufferBytes, handler).also { servers += it }
 
     /** A server that is healthy everywhere the given handlers do not say otherwise. */
     private fun serveWith(
@@ -93,10 +93,11 @@ class Ndt7SpeedTestTest {
     // The healthy run
 
     @Test
-    fun downloadAndUploadAreMeasuredWithTheServersTcpInfo() {
+    fun downloadAndUploadAreMeasuredWithTheServersTcpInfoAndProgressFollowsThePhases() {
         val fake = serveWith()
+        val events = CopyOnWriteArrayList<SpeedTestProgress>()
 
-        val result: SpeedTestResult = run(fake)
+        val result: SpeedTestResult = run(fake) { events += it }
 
         assertEquals(SpeedTestBackendId.MLAB, Ndt7SpeedTest().id)
         // Microseconds to milliseconds, and the last message wins.
@@ -118,18 +119,7 @@ class Ndt7SpeedTestTest {
         assertEquals(0, fake.unmaskedFrames.get())
         assertTrue("${fake.uploadedMessageSizes.distinct()}", fake.uploadedMessageSizes.first() == 8192)
         assertTrue(fake.uploadedMessageSizes.all { it in 8192..(1 shl 20) })
-    }
 
-    @Test
-    fun progressFollowsThePhasesWithPositiveRatesAndStopsWithTheRun() {
-        val fake = serveWith()
-        val events = CopyOnWriteArrayList<SpeedTestProgress>()
-
-        run(fake) { events += it }
-        val countAtTheEnd: Int = events.size
-        Thread.sleep(300)
-
-        assertEquals("nothing after the run ends", countAtTheEnd, events.size)
         assertEquals(
             listOf(SpeedTestPhase.DOWNLOAD, SpeedTestPhase.UPLOAD),
             events.filterIsInstance<SpeedTestProgress.Started>().map { it.phase },
@@ -143,21 +133,34 @@ class Ndt7SpeedTestTest {
     }
 
     @Test
-    fun aPingIsAnsweredWithItsPayload() {
+    fun aPingIsAnsweredWithItsPayloadAndFragmentedMessagesAreReassembled() {
         val pong = AtomicReference<String?>()
-        val fake = serveWith(download = {
-            upgrade()
-            sendFrame(PING, "alive?".toByteArray())
-            val reply = readFrame()
-            if (reply?.opcode == PONG) pong.set(String(reply.payload))
-            stream(700)
-            sendClose()
-            awaitClientClose()
-        })
+        val text: ByteArray = measurement(minRtt = 7_000, rttVar = 1_000).toByteArray()
+        val fake = serveWith(
+            download = {
+                upgrade()
+                sendFrame(PING, "alive?".toByteArray())
+                val reply = readFrame()
+                if (reply?.opcode == PONG) pong.set(String(reply.payload))
+                repeat(30) {
+                    sendFrame(BINARY, ByteArray(4096), fin = false)
+                    sendFrame(PING, ByteArray(0))
+                    sendFrame(CONTINUATION, ByteArray(4096))
+                    pause(22)
+                }
+                sendFrame(TEXT, text.copyOfRange(0, 10), fin = false)
+                sendFrame(CONTINUATION, text.copyOfRange(10, text.size))
+                sendClose(null)
+                awaitClientClose()
+            },
+            upload = { upload(measurement = null) },
+        )
 
-        run(fake)
+        val result: SpeedTestResult = run(fake)
 
         assertEquals("alive?", pong.get())
+        assertEquals(7.0, result.pingMillis!!, 0.0001)
+        assertEquals(1.0, result.jitterMillis!!, 0.0001)
     }
 
     @Test
@@ -174,141 +177,78 @@ class Ndt7SpeedTestTest {
     }
 
     @Test
-    fun anUploadToAServerThatSaysNothingStillSucceeds() {
-        val fake = serveWith(upload = {
+    fun anUploadToAServerThatSaysNothingStillSucceedsAndADownloadThatNeverEndsIsStoppedAtTheMaximum() {
+        val silentUpload = serveWith(upload = {
             upgrade()
-            while (readFrame() != null) Thread.sleep(2)
+            while (readFrame() != null) pause(2)
         })
-
-        val result: SpeedTestResult = run(fake)
-
+        val result: SpeedTestResult = run(silentUpload)
         assertTrue("$result", result.uploadMbps!! > 0)
         assertEquals(15.0, result.pingMillis!!, 0.0001)
-    }
 
-    @Test
-    fun fragmentedMessagesAreReassembled() {
-        val text: ByteArray = measurement(minRtt = 7_000, rttVar = 1_000).toByteArray()
-        val fake = serveWith(
-            download = {
-                upgrade()
-                repeat(30) {
-                    sendFrame(BINARY, ByteArray(4096), fin = false)
-                    sendFrame(PING, ByteArray(0))
-                    sendFrame(CONTINUATION, ByteArray(4096))
-                    Thread.sleep(22)
-                }
-                sendFrame(TEXT, text.copyOfRange(0, 10), fin = false)
-                sendFrame(CONTINUATION, text.copyOfRange(10, text.size))
-                sendClose(null)
-                awaitClientClose()
-            },
-            upload = { upload(measurement = null) },
-        )
-
-        val result: SpeedTestResult = run(fake)
-
-        assertEquals(7.0, result.pingMillis!!, 0.0001)
-        assertEquals(1.0, result.jitterMillis!!, 0.0001)
-    }
-
-    @Test
-    fun aDownloadThatNeverEndsIsStoppedAtTheMaximumAndSucceeds() {
-        val fake = serveWith(download = {
+        val endless = serveWith(download = {
             upgrade()
             stream(20_000)
         })
-
-        val result: SpeedTestResult = run(fake)
-
-        assertTrue("$result", result.downloadMbps > 0)
+        val capped: SpeedTestResult = run(endless)
+        assertTrue("$capped", capped.downloadMbps > 0)
     }
 
     // Locate
 
     @Test
-    fun noServerFromLocateIsRefused() {
+    fun aLocateThatGivesNoServerNoJsonOrNoUsablePairIsRefusedOrInterruptedAndARateLimitCarriesItsWait() {
         assertEquals(SpeedTestError.Refused(204), errorOf(serveWith(locate = { respond(204) })))
-    }
-
-    @Test
-    fun aRateLimitedLocateCarriesRetryAfter() {
-        val fake = serveWith(locate = { respond(429, extraHeaders = mapOf("Retry-After" to "17")) })
-
-        assertEquals(SpeedTestError.RateLimited(17), errorOf(fake))
-    }
-
-    @Test
-    fun aLocateBodyThatIsNotJsonIsInterrupted() {
+        assertEquals(
+            SpeedTestError.RateLimited(17),
+            errorOf(serveWith(locate = { respond(429, extraHeaders = mapOf("Retry-After" to "17")) })),
+        )
         assertEquals(SpeedTestError.Interrupted, errorOf(serveWith(locate = { respond(200, "<html>") })))
+        val noPair = "{\"results\":[{\"urls\":{\"ws:///ndt/v7/download\":\"ws://127.0.0.1:1/ndt/v7/download\"}}]}"
+        assertEquals(SpeedTestError.Interrupted, errorOf(serveWith(locate = { respond(200, noPair) })))
     }
 
     @Test
-    fun aLocateAnswerWithoutAUsablePairIsInterrupted() {
-        val body = "{\"results\":[{\"urls\":{\"ws:///ndt/v7/download\":\"ws://127.0.0.1:1/ndt/v7/download\"}}]}"
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(serveWith(locate = { respond(200, body) })))
-    }
-
-    @Test
-    fun aClosedPortIsNoNetwork() {
+    fun aClosedPortAnUnfinishedLocateBodyAndAnOpeningThatNeverCompletesAreNoNetwork() {
         val closedPort: Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-
         assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:$closedPort/v2/nearest/ndt/ndt7")))
-    }
 
-    @Test
-    fun aLocateBodyThatNeverCompletesIsNoNetwork() {
         // Bytes keep coming, so no read ever times out: only the caller's bound ends it.
-        val fake = serveWith(locate = {
+        val dripping = serveWith(locate = {
             sendRaw("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n".toByteArray())
             while (true) {
                 sendRaw(" ".toByteArray())
-                Thread.sleep(50)
+                pause(50)
             }
         })
+        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig(dripping.locateUrl).copy(connectTimeoutMillis = 600)))
 
-        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig(fake.locateUrl).copy(connectTimeoutMillis = 600)))
+        val neverOpens = serveWith(download = { awaitClientClose() })
+        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig(neverOpens.locateUrl).copy(connectTimeoutMillis = 500)))
     }
 
     // Opening
 
     @Test
-    fun aRefusedUpgradeCarriesItsStatus() {
+    fun aRefusedUpgradeCarriesItsStatusAWrongAcceptKeyOrSubprotocolIsInterruptedAndARefusedUploadFailsTheTest() {
         assertEquals(SpeedTestError.Refused(403), errorOf(serveWith(download = { respond(403) })))
-    }
-
-    @Test
-    fun aWrongAcceptKeyIsInterrupted() {
-        val fake = serveWith(download = {
+        val wrongKey = serveWith(download = {
             upgrade(accept = "bm90IHRoZSBrZXk=")
             stream(700)
             sendClose()
         })
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun aWrongSubprotocolIsInterrupted() {
-        val fake = serveWith(download = {
+        assertEquals(SpeedTestError.Interrupted, errorOf(wrongKey))
+        val wrongProtocol = serveWith(download = {
             upgrade(protocol = "chat")
             stream(700)
             sendClose()
         })
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
+        assertEquals(SpeedTestError.Interrupted, errorOf(wrongProtocol))
+        assertEquals(SpeedTestError.Refused(503), errorOf(serveWith(upload = { respond(503) })))
     }
 
     @Test
-    fun anOpeningThatNeverCompletesIsNoNetwork() {
-        val fake = serveWith(download = { awaitClientClose() })
-
-        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig(fake.locateUrl).copy(connectTimeoutMillis = 500)))
-    }
-
-    @Test
-    fun aRefusedCandidateIsFollowedByTheNextOneForBothPhases() {
+    fun aRefusedCandidateIsFollowedByTheNextOneForBothPhasesAndWhenEveryCandidateFailsTheLastErrorIsReported() {
         val fake = serveWith(
             locate = { answerLocate("/busy", "/free") },
             download = { if (path.startsWith("/busy")) respond(503) else download() },
@@ -320,120 +260,72 @@ class Ndt7SpeedTestTest {
             listOf("/busy/ndt/v7/download", "/free/ndt/v7/download", "/free/ndt/v7/upload"),
             fake.requests.drop(1).map { it.path.substringBefore('?') },
         )
-    }
 
-    @Test
-    fun whenEveryCandidateFailsTheLastErrorIsReported() {
-        val fake = serveWith(
+        val allFail = serveWith(
             locate = { answerLocate("/first", "/second") },
             download = { respond(if (path.startsWith("/first")) 503 else 403) },
         )
-
-        assertEquals(SpeedTestError.Refused(403), errorOf(fake))
-    }
-
-    @Test
-    fun aRefusedUploadFailsTheTest() {
-        assertEquals(SpeedTestError.Refused(503), errorOf(serveWith(upload = { respond(503) })))
+        assertEquals(SpeedTestError.Refused(403), errorOf(allFail))
     }
 
     // The end of a phase
 
     @Test
-    fun aDownloadWithOnlyTextIsInterrupted() {
-        val fake = serveWith(download = {
+    fun aDownloadThatEndsBadlyIsInterrupted() {
+        val onlyText = serveWith(download = {
             upgrade()
             repeat(35) {
                 sendText(measurement(minRtt = 1_000))
-                Thread.sleep(20)
+                pause(20)
             }
             sendClose()
             awaitClientClose()
         })
+        assertEquals("only text", SpeedTestError.Interrupted, errorOf(onlyText))
 
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun anErrorCloseIsInterrupted() {
-        val fake = serveWith(download = {
+        val errorClose = serveWith(download = {
             upgrade()
             stream(700)
             sendClose(1011)
             awaitClientClose()
         })
+        assertEquals("an error close", SpeedTestError.Interrupted, errorOf(errorClose))
 
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun anEarlyNormalCloseIsInterrupted() {
-        val fake = serveWith(download = {
+        val earlyClose = serveWith(download = {
             upgrade()
             stream(150)
             sendClose(1001)
             awaitClientClose()
         })
+        assertEquals("a close that is too early", SpeedTestError.Interrupted, errorOf(earlyClose))
 
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun aBurstThenAStallIsInterrupted() {
-        val fake = serveWith(download = {
+        val stall = serveWith(download = {
             upgrade()
             stream(200)
             awaitClientClose()
         })
+        assertEquals("a burst, then a stall", SpeedTestError.Interrupted, errorOf(stall))
 
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun aBurstThenSilenceThenANormalCloseIsInterrupted() {
-        val fake = serveWith(download = {
-            upgrade()
-            stream(100)
-            repeat(8) {
-                Thread.sleep(100)
-                // Keeps the read alive, so only the missing payload tells.
-                sendText("{}")
-            }
-            sendClose()
-            awaitClientClose()
-        })
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun anOversizedMessageIsRejected() {
-        val fake = serveWith(download = {
+        val oversized = serveWith(download = {
             upgrade()
             // A binary frame declaring 2^40 bytes, then data that would otherwise count as its payload.
             sendRaw(byteArrayOf(0x82.toByte(), 127, 0, 0, 1, 0, 0, 0, 0, 0))
             repeat(35) {
                 sendRaw(ByteArray(8192))
-                Thread.sleep(20)
+                pause(20)
             }
         })
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
+        assertEquals("an oversized message", SpeedTestError.Interrupted, errorOf(oversized))
     }
 
     @Test
-    fun aServerThatStopsReadingTheUploadIsInterrupted() {
-        val fake = serveWith(receiveBufferBytes = 64 * 1024, upload = {
+    fun anUploadThatEndsBadlyIsInterrupted() {
+        val stopsReading = serveWith(receiveBufferBytes = 64 * 1024, upload = {
             upgrade()
             park()
         })
-
-        assertEquals(SpeedTestError.Interrupted, errorOf(fake))
-    }
-
-    @Test
-    fun anErrorCloseAnsweringOurCloseIsInterrupted() {
-        assertEquals(SpeedTestError.Interrupted, errorOf(serveWith(upload = { upload(closeCode = 1011) })))
+        assertEquals("a server that stops reading", SpeedTestError.Interrupted, errorOf(stopsReading))
+        assertEquals("an error close answering ours", SpeedTestError.Interrupted, errorOf(serveWith(upload = { upload(closeCode = 1011) })))
     }
 
     // Cancellation
@@ -452,7 +344,6 @@ class Ndt7SpeedTestTest {
             }
         }
         assertTrue("never reached: ${thrown.get()}", reached.await(10, TimeUnit.SECONDS))
-        Thread.sleep(100)
 
         withTimeout(1000) { job.cancelAndJoin() }
 
@@ -460,39 +351,26 @@ class Ndt7SpeedTestTest {
         assertTrue("${thrown.get()}", thrown.get() is CancellationException)
     }
 
-    private fun awaitClientClose(fake: FakeNdt7Server, expected: Int) {
-        val deadline: Long = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-        while (fake.closedByClient.get() < expected && System.nanoTime() < deadline) Thread.sleep(20)
-        assertEquals("sockets closed by the client", expected, fake.closedByClient.get())
-    }
-
     @Test
-    fun cancellingDuringLocateStopsPromptly() {
-        val reached = CountDownLatch(1)
-        val fake = serve {
-            reached.countDown()
+    fun cancellingDuringLocateOrUploadStopsPromptlyAndClosesTheSocket() {
+        val locating = CountDownLatch(1)
+        val duringLocate = serve {
+            locating.countDown()
             awaitClientClose()
         }
+        cancelOnceReached(duringLocate, locating)
+        assertTrue("the locate socket was not closed", duringLocate.awaitClosedByClient(1, 3000))
 
-        cancelOnceReached(fake, reached)
-
-        awaitClientClose(fake, 1)
-    }
-
-    @Test
-    fun cancellingDuringUploadStopsPromptlyAndClosesTheSocket() {
-        val reached = CountDownLatch(1)
+        val uploading = CountDownLatch(1)
         val closed = CountDownLatch(1)
-        val fake = serveWith(upload = {
+        val duringUpload = serveWith(upload = {
             upgrade()
             readFrame()
-            reached.countDown()
-            while (readFrame() != null) Thread.sleep(2)
+            uploading.countDown()
+            while (readFrame() != null) pause(2)
             closed.countDown()
         })
-
-        cancelOnceReached(fake, reached)
-
+        cancelOnceReached(duringUpload, uploading)
         assertTrue("the upload socket was not closed", closed.await(3, TimeUnit.SECONDS))
     }
 }

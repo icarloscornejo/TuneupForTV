@@ -17,35 +17,23 @@ class JsonStoreTest {
     val folder: TemporaryFolder = TemporaryFolder()
 
     @Test
-    fun missingFileReadsAsNull() {
+    fun aMissingFileReadsAsNullAWriteRoundTripsLeavesNoTemporaryFileAndOverwrites() {
         assertNull(JsonStore(folder.root).read("settings.json", AppSettings.serializer()))
-    }
 
-    @Test
-    fun writeThenReadRoundTripsAndLeavesNoTemporaryFile() {
         val store = JsonStore(File(folder.root, "nested"))
         store.write("settings.json", AppSettings.serializer(), AppSettings(language = "es"))
         assertEquals(AppSettings(language = "es"), store.read("settings.json", AppSettings.serializer()))
         assertFalse(File(folder.root, "nested/settings.json.tmp").exists())
-    }
-
-    @Test
-    fun overwriteReplacesTheOldValue() {
-        val store = JsonStore(folder.root)
         store.write("settings.json", AppSettings.serializer(), AppSettings(language = "en"))
-        store.write("settings.json", AppSettings.serializer(), AppSettings(language = "es"))
-        assertEquals("es", store.read("settings.json", AppSettings.serializer())?.language)
+        assertEquals("en", store.read("settings.json", AppSettings.serializer())?.language)
+
+        File(folder.root, "newer.json").writeText("""{"language":"en","somethingNew":42}""")
+        assertEquals("en", JsonStore(folder.root).read("newer.json", AppSettings.serializer())?.language)
     }
 
     @Test
-    fun corruptFileThrowsInsteadOfSilentlyReturningDefaults() {
+    fun aCorruptFileThrowsInsteadOfSilentlyReturningDefaults() {
         File(folder.root, "settings.json").writeText("{ not json")
         assertThrows(JsonStoreException::class.java) { JsonStore(folder.root).read("settings.json", AppSettings.serializer()) }
-    }
-
-    @Test
-    fun unknownKeysFromANewerVersionAreIgnored() {
-        File(folder.root, "settings.json").writeText("""{"language":"en","somethingNew":42}""")
-        assertEquals("en", JsonStore(folder.root).read("settings.json", AppSettings.serializer())?.language)
     }
 }

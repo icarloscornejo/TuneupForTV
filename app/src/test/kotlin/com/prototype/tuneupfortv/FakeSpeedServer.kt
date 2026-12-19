@@ -12,6 +12,7 @@ import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -68,9 +69,12 @@ class FakeSpeedServer(
                 sendBytes(size)
                 sent += size
                 val pause: Long = pauseMillis()
-                if (pause > 0) Thread.sleep(pause)
+                pacer.pause(pause)
             }
         }
+
+        /** A timed wait that closing the server cuts short. */
+        fun pause(millis: Long) = pacer.pause(millis)
 
         private var continueSent: Boolean = false
 
@@ -92,7 +96,7 @@ class FakeSpeedServer(
                 if (count < 0) break
                 received += count
                 bodyRemaining -= count
-                if (pauseMillis > 0) Thread.sleep(pauseMillis)
+                pacer.pause(pauseMillis)
             }
             return received
         }
@@ -138,7 +142,10 @@ class FakeSpeedServer(
             } catch (_: IOException) {
                 // A reset is also the client closing.
             }
-            if (!closing) closedByClient.incrementAndGet()
+            if (!closing) {
+                closedByClient.incrementAndGet()
+                closeSignal.release()
+            }
             closeConnection = true
             return discarded
         }
@@ -154,6 +161,12 @@ class FakeSpeedServer(
     val requests: MutableList<Request> = CopyOnWriteArrayList()
     val completedUploadSizes: MutableList<Long> = CopyOnWriteArrayList()
     val closedByClient: AtomicInteger = AtomicInteger()
+    private val closeSignal = Semaphore(0)
+    private val pacer = Pacer()
+
+    /** Waits, woken by each close, until the client has closed [expected] connections; false when it never did in time. */
+    fun awaitClosedByClient(expected: Int, timeoutMillis: Long): Boolean = closeSignal.tryAcquire(expected, timeoutMillis, TimeUnit.MILLISECONDS)
+
     val maxConcurrentDownloads: AtomicInteger = AtomicInteger()
     val maxConcurrentUploads: AtomicInteger = AtomicInteger()
     private val downloadsInFlight = AtomicInteger()
@@ -249,6 +262,7 @@ class FakeSpeedServer(
 
     override fun close() {
         closing = true
+        pacer.stop()
         serverSocket.close()
         synchronized(sockets) { sockets.forEach { it.close() } }
         threads.forEach { it.interrupt() }

@@ -21,61 +21,37 @@ class PackageListTest {
     private fun ids(filter: ListFilter): List<String> = PackageList.filterPackages(items, filter).map { it.record.id }
 
     @Test
-    fun theDefaultViewShowsNetflixAndHidesTheVendorSystemService() {
-        val shown = ids(ListFilter())
+    fun theDefaultViewIsTheAppsAPersonCanOpenAndShowAllWithChipsRevealsTheRest() {
+        val shownItems = PackageList.filterPackages(items, ListFilter())
+        val shown = shownItems.map { it.record.id }
         assertTrue("com.netflix.ninja" in shown)
         assertFalse("com.sony.dtv.sonysystemservice" in shown)
-    }
-
-    @Test
-    fun theDefaultViewIsTheAppsAPersonCanOpen() {
-        val shown = PackageList.filterPackages(items, ListFilter())
-        assertTrue(shown.isNotEmpty())
-        assertTrue(shown.all { it.classification.category in Category.DEFAULT_VISIBLE && it.classification.hasIcon })
+        assertTrue(shownItems.all { it.classification.category in Category.DEFAULT_VISIBLE && it.classification.hasIcon })
         // An app without a launcher icon (a Play-updated service, say) only shows with "show all".
         val iconless = items.filter { it.classification.category in Category.DEFAULT_VISIBLE && !it.classification.hasIcon }
         assertTrue("the fixture has such a package", iconless.isNotEmpty())
-        assertTrue(iconless.none { it.record.id in shown.map { shownItem -> shownItem.record.id } })
+        assertTrue(iconless.none { it.record.id in shown })
         assertTrue(iconless.all { it.record.id in ids(ListFilter(showAll = true)) })
+
+        val all = ids(ListFilter(showAll = true))
+        assertEquals(193, all.size)
+        assertTrue("com.sony.dtv.sonysystemservice" in all)
+        assertEquals(25, ids(ListFilter(showAll = true, categories = setOf(Category.OVERLAY))).size)
+        assertEquals(32, ids(ListFilter(showAll = true, categories = setOf(Category.OVERLAY, Category.UNINSTALLED_USER0))).size)
+        // Chips are ignored while show all is off.
+        assertEquals(shown, ids(ListFilter(showAll = false, categories = setOf(Category.OVERLAY))))
     }
 
     @Test
-    fun showAllRevealsEveryPackageIncludingEssentialOnes() {
-        val shown = ids(ListFilter(showAll = true))
-        assertEquals(193, shown.size)
-        assertTrue("com.sony.dtv.sonysystemservice" in shown)
-    }
-
-    @Test
-    fun categoryChipsNarrowTheShowAllView() {
-        val overlays = ids(ListFilter(showAll = true, categories = setOf(Category.OVERLAY)))
-        assertEquals(25, overlays.size)
-        val two = ids(ListFilter(showAll = true, categories = setOf(Category.OVERLAY, Category.UNINSTALLED_USER0)))
-        assertEquals(32, two.size)
-    }
-
-    @Test
-    fun categoryChipsAreIgnoredWhileShowAllIsOff() {
-        assertEquals(ids(ListFilter()), ids(ListFilter(showAll = false, categories = setOf(Category.OVERLAY))))
-    }
-
-    @Test
-    fun searchMatchesPartOfTheIdIgnoringCase() {
+    fun searchMatchesPartOfTheIdIgnoringCaseAndSortsFollowTheirKey() {
         assertEquals(listOf("com.netflix.ninja"), ids(ListFilter(query = "  NETFLIX ")))
         assertEquals(emptyList<String>(), ids(ListFilter(query = "nothing-like-this")))
-    }
 
-    @Test
-    fun sortByNameIsAlphabeticalAndByMemoryPutsTheBiggestFirst() {
         val byName = ids(ListFilter(showAll = true, sort = SortOrder.NAME))
         assertEquals(byName.sorted(), byName)
         val byMemory = PackageList.filterPackages(items, ListFilter(showAll = true, sort = SortOrder.MEMORY))
         assertEquals(byMemory.map { it.memoryKb }.sortedDescending(), byMemory.map { it.memoryKb })
         assertTrue(byMemory.first().memoryKb > 0)
-    }
-
-    @Test
-    fun sortByCategoryFollowsTheChipOrder() {
         val ranks = PackageList.filterPackages(items, ListFilter(showAll = true, sort = SortOrder.CATEGORY))
             .map { Category.DISPLAY_ORDER.indexOf(it.classification.category) }
         assertEquals(ranks.sorted(), ranks)
@@ -106,10 +82,7 @@ class PackageListTest {
         val onlyVendor = PackageList.filterProcesses(processes, ListFilter(showAll = true, categories = setOf(Category.VENDOR_SERVICE)))
         assertTrue(onlyVendor.none { it.category == null })
         assertTrue(PackageList.filterProcesses(processes, ListFilter(showAll = true, categories = setOf(Category.ESSENTIAL))).isEmpty())
-    }
 
-    @Test
-    fun processSearchMatchesTheProcessOrItsPackage() {
         val sample = processes.first { it.packageId != null && it.category != null && it.category != Category.ESSENTIAL }
         val byName = PackageList.filterProcesses(processes, ListFilter(showAll = true, query = sample.process.name))
         assertTrue(byName.any { it.process.name == sample.process.name })

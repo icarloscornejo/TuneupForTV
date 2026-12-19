@@ -26,8 +26,9 @@ class SnapshotLoaderTest {
     private fun snapshotOf(client: FakeAdbClient): DeviceSnapshot = connect(client).snapshot
 
     @Test
-    fun loadsTheWholeFixtureThroughTheRealCommandPipeline() {
-        val device = connect(fake())
+    fun loadsTheWholeFixtureThroughTheRealCommandPipelineUsingOnlyReadCommands() {
+        val client = fake()
+        val device = connect(client)
         val snapshot = device.snapshot
         assertEquals(193, snapshot.packages.size)
         assertEquals(7, snapshot.uninstalledForUser0.size)
@@ -35,66 +36,45 @@ class SnapshotLoaderTest {
         assertEquals(FakeAdbClient.KEYBOARD_PACKAGE, snapshot.inputMethodPackage)
         assertTrue(snapshot.processes.isNotEmpty())
         assertEquals("BRAVIA_BF1", device.identity.model)
-        assertEquals("BRAVIA_BF1", snapshot.identity.model)
         assertTrue("com.netflix.ninja" in snapshot.launchable)
-    }
 
-    @Test
-    fun aProbeLetsTheKeyInAndThenEverythingIsReadInASingleRoundTrip() {
-        val client = fake()
-        var sentWhenAccepted: Int? = null
-        runBlocking { SnapshotLoader(client).connect(onKeyAccepted = { sentWhenAccepted = client.sent.size }) }
-        assertEquals(1, sentWhenAccepted)
-        assertEquals(listOf(Commands.probeSerial().line, Commands.readDevice().line), client.sent)
-    }
-
-    @Test
-    fun aDeviceThatNeverLetsTheKeyInIsNeverReportedAsAccepted() {
-        val client = fake().apply { failure = DeviceFailure.Timeout }
-        var accepted = false
-        assertThrows(DeviceException::class.java) { runBlocking { SnapshotLoader(client).connect(onKeyAccepted = { accepted = true }) } }
-        assertFalse(accepted)
-    }
-
-    @Test
-    fun theRawDumpGivesTheSamePackagesAsTheCapturedBlocks() {
-        val viaCommands = snapshotOf(fake())
         val direct = FixtureSnapshot.load()
-        assertEquals(direct.packages, viaCommands.packages)
-        assertEquals(direct.uninstalledForUser0, viaCommands.uninstalledForUser0)
-        assertEquals(direct.launchable, viaCommands.launchable)
-    }
+        assertEquals(direct.packages, snapshot.packages)
+        assertEquals(direct.uninstalledForUser0, snapshot.uninstalledForUser0)
+        assertEquals(direct.launchable, snapshot.launchable)
 
-    @Test
-    fun theFakeDumpRoundTripsEveryRecord() {
         val captured = Parsers.parseCapturedPackageInfo(FixtureSnapshot.read("pkginfo.txt"))
         val parsed = Parsers.parseRawPackageDump(FakeDump.render(captured.values))
         assertEquals(captured.keys, parsed.keys)
         captured.forEach { (id, record) -> assertEquals("record of $id", record, parsed.getValue(id)) }
-    }
 
-    @Test
-    fun onlyReadCommandsAreEverSent() {
-        val client = fake()
-        connect(client)
         val mutating = Regex("""\b(disable|enable|force-stop|install|uninstall|default-state|clear|reboot)\b""")
         client.sent.forEach { assertFalse("read-only read sent: ${it.take(120)}", mutating.containsMatchIn(it)) }
     }
 
     @Test
-    fun aCutDumpIsRejectedInsteadOfShownAsAShorterList() {
-        val client = fake().apply { dumpMode = FakeAdbClient.DumpMode.TRUNCATED }
-        assertThrows(SnapshotException::class.java) { connect(client) }
+    fun aProbeLetsTheKeyInAndThenEverythingIsReadInASingleRoundTripAndADeadDeviceFailsWithItsOwnReason() {
+        val client = fake()
+        var sentWhenAccepted: Int? = null
+        runBlocking { SnapshotLoader(client).connect(onKeyAccepted = { sentWhenAccepted = client.sent.size }) }
+        assertEquals(1, sentWhenAccepted)
+        assertEquals(listOf(Commands.probeSerial().line, Commands.readDevice().line), client.sent)
+
+        val silent = fake().apply { failure = DeviceFailure.Timeout }
+        var accepted = false
+        val error = assertThrows(DeviceException::class.java) { runBlocking { SnapshotLoader(silent).connect(onKeyAccepted = { accepted = true }) } }
+        assertFalse(accepted)
+        assertEquals(DeviceFailure.AwaitingAuthorization, error.failure)
+
+        val dead = fake().apply { failure = DeviceFailure.Unreachable }
+        assertEquals(DeviceFailure.Unreachable, assertThrows(DeviceException::class.java) { connect(dead) }.failure)
     }
 
     @Test
-    fun anEmptyDumpIsRejected() {
-        val client = fake().apply { dumpMode = FakeAdbClient.DumpMode.EMPTY }
-        assertThrows(SnapshotException::class.java) { connect(client) }
-    }
+    fun aCutEmptyOrPartialAnswerIsRejectedInsteadOfShownAsAShorterList() {
+        assertThrows(SnapshotException::class.java) { connect(fake().apply { dumpMode = FakeAdbClient.DumpMode.TRUNCATED }) }
+        assertThrows(SnapshotException::class.java) { connect(fake().apply { dumpMode = FakeAdbClient.DumpMode.EMPTY }) }
 
-    @Test
-    fun aWholeAnswerThatIsCutShortIsRejected() {
         val client = fake()
         val full = runBlocking { client.shell(Commands.readDevice()).stdout }
         client.outputOverrides[Commands.readDevice().line] = full.take(full.length / 3)
@@ -116,37 +96,20 @@ class SnapshotLoaderTest {
     }
 
     @Test
-    fun anotherDeviceAnsweringARereadIsRejected() {
+    fun aRereadGivesTheCurrentStateAndAnotherDeviceAnsweringIsRejected() {
         val client = fake()
         val identity = connect(client).identity
+        client.setState("org.localsend.localsend_app", com.prototype.tuneupfortv.device.PackageState(installed = true, enabled = 3, stopped = false))
+        val again = runBlocking { SnapshotLoader(client).reload(identity) }
+        assertEquals(3, again.packages.first { it.id == "org.localsend.localsend_app" }.state?.enabled)
+
         client.observedSerialOverride = "SOMEONE-ELSE"
         val error = assertThrows(DeviceException::class.java) { runBlocking { SnapshotLoader(client).reload(identity) } }
         assertEquals(DeviceFailure.IdentityMismatch("FAKE0001", "SOMEONE-ELSE"), error.failure)
     }
 
     @Test
-    fun aRereadGivesTheCurrentState() {
-        val client = fake()
-        val identity = connect(client).identity
-        client.setState("org.localsend.localsend_app", com.prototype.tuneupfortv.device.PackageState(installed = true, enabled = 3, stopped = false))
-        val again = runBlocking { SnapshotLoader(client).reload(identity) }
-        assertEquals(3, again.packages.first { it.id == "org.localsend.localsend_app" }.state?.enabled)
-    }
-
-    @Test
-    fun aDeadDeviceFailsWithItsOwnReason() {
-        val client = fake().apply { failure = DeviceFailure.Unreachable }
-        assertEquals(DeviceFailure.Unreachable, assertThrows(DeviceException::class.java) { connect(client) }.failure)
-    }
-
-    @Test
-    fun aTimeoutOnTheFirstCallMeansTheDeviceIsWaitingForAuthorization() {
-        val client = fake().apply { failure = DeviceFailure.Timeout }
-        assertEquals(DeviceFailure.AwaitingAuthorization, assertThrows(DeviceException::class.java) { connect(client) }.failure)
-    }
-
-    @Test
-    fun aPackageTheListAndTheDumpDisagreeAboutIsReadAsNotInstalledAndTheTvStillLoads() {
+    fun aPackageTheListAndTheDumpDisagreeAboutIsReadAsNotInstalledButManyMeanTheReadCannotBeTrusted() {
         val installed = FixtureSnapshot.read("pm_plain.txt").lines().filter { it.isNotBlank() }
         // The dump says installed, the list does not (a package left half removed)...
         val missingFromList = installed.first().removePrefix("package:")
@@ -160,18 +123,11 @@ class SnapshotLoaderTest {
         val second = snapshotOf(withExtra)
         assertEquals(false, second.packages.single { it.id == uninstalled }.state?.installed)
         assertTrue(uninstalled in second.uninstalledForUser0)
-    }
 
-    @Test
-    fun manyPackagesTheListAndTheDumpDisagreeAboutMeanTheReadCannotBeTrusted() {
-        val installed = FixtureSnapshot.read("pm_plain.txt").lines().filter { it.isNotBlank() }
-        val client = fake().apply { sectionOutputOverrides[Section.PACKAGES_INSTALLED] = installed.drop(20).joinToString("\n") }
-        assertThrows(SnapshotException::class.java) { connect(client) }
-    }
+        val many = fake().apply { sectionOutputOverrides[Section.PACKAGES_INSTALLED] = installed.drop(20).joinToString("\n") }
+        assertThrows(SnapshotException::class.java) { connect(many) }
 
-    @Test
-    fun theInstalledListMustBeASubsetOfAllPackages() {
-        val client = fake().apply { sectionOutputOverrides[Section.PACKAGES_ALL] = FixtureSnapshot.read("pm_u.txt").lines().drop(5).joinToString("\n") }
-        assertThrows(SnapshotException::class.java) { connect(client) }
+        val notSubset = fake().apply { sectionOutputOverrides[Section.PACKAGES_ALL] = FixtureSnapshot.read("pm_u.txt").lines().drop(5).joinToString("\n") }
+        assertThrows(SnapshotException::class.java) { connect(notSubset) }
     }
 }

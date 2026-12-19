@@ -18,15 +18,17 @@ class ForceCloseAllTest {
     private val everything = ListFilter(showAll = true)
 
     @Test
-    fun protectedPackagesAreNeverTargetsEvenWhenTheListShowsThem() {
+    fun onlyRunningUnprotectedPackagesAreTargetsEvenWhenTheListShowsThem() {
         val targets = ForceCloseAll.shown(snapshot, classifications, everything)
         assertTrue(targets.isNotEmpty())
         targets.forEach { assertEquals(it, null, classifications.getValue(it).essentialReason) }
         assertFalse(ExecutorHarness.PERSISTENT in targets)
+        val running = snapshot.processPackages.values.filterNotNull().toSet()
+        assertTrue(running.containsAll(targets))
     }
 
     @Test
-    fun withoutShowAllOnlyTheAppsTheListShowsAreTargets() {
+    fun withoutShowAllOnlyTheAppsTheListShowsAreTargetsAndASearchNarrowsThem() {
         val byDefault = ForceCloseAll.shown(snapshot, classifications, ListFilter())
         val all = ForceCloseAll.shown(snapshot, classifications, everything)
         byDefault.forEach {
@@ -35,17 +37,8 @@ class ForceCloseAllTest {
         }
         assertTrue(all.containsAll(byDefault))
         assertTrue("the fixture has running services that only Show all reveals", all.size > byDefault.size)
-    }
 
-    @Test
-    fun aSearchNarrowsTheTargetsToWhatItMatches() {
-        val one = ForceCloseAll.shown(snapshot, classifications, ListFilter()).first()
+        val one = byDefault.first()
         assertEquals(listOf(one), ForceCloseAll.shown(snapshot, classifications, ListFilter(query = one)))
-    }
-
-    @Test
-    fun onlyRunningPackagesAreTargets() {
-        val running = snapshot.processPackages.values.filterNotNull().toSet()
-        assertTrue(running.containsAll(ForceCloseAll.shown(snapshot, classifications, everything)))
     }
 }

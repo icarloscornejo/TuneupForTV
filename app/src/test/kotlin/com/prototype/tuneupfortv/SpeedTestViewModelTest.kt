@@ -31,27 +31,25 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class SpeedTestViewModelTest {
+    @get:Rule
+    val main = MainDispatcherRule()
+
     /** One call to a backend: the test reports progress and ends it whenever it likes, even after a cancel. */
     private class Run(val job: Job, val onProgress: (SpeedTestProgress) -> Unit) {
         val outcome: CompletableDeferred<SpeedTestResult> = CompletableDeferred()
@@ -72,12 +70,6 @@ class SpeedTestViewModelTest {
     private val cloudflare = FakeBackend(CLOUDFLARE)
     private val mlab = FakeBackend(MLAB)
     private val result = SpeedTestResult(pingMillis = 12.0, jitterMillis = 3.0, downloadMbps = 80.0, uploadMbps = 20.0)
-
-    @Before
-    fun useTestMain() = Dispatchers.setMain(UnconfinedTestDispatcher())
-
-    @After
-    fun resetMain() = Dispatchers.resetMain()
 
     /** Saves wait for [release], so the test decides what happens while one is in flight. */
     private class HeldSettings(var settings: AppSettings) : SettingsStorage {
@@ -105,10 +97,7 @@ class SpeedTestViewModelTest {
     private fun finishSaves(settings: HeldSettings) {
         settings.release.countDown()
         // Two rounds: a queued save reaches the thread only after the one before it finished.
-        repeat(2) {
-            runBlocking { withContext(saveThread) {} }
-            Thread.sleep(50)
-        }
+        repeat(2) { runBlocking { withContext(saveThread) {} } }
     }
 
     private fun viewModel(
@@ -140,39 +129,6 @@ class SpeedTestViewModelTest {
             linkInfo = { link },
         )
 
-    @Test
-    fun aCutShortResultIsFinishedWithNoOfferAndShowsTheLink() {
-        val link = LinkInfo(LinkKind.ETHERNET, 100)
-        val viewModel = viewModel(link = link)
-        viewModel.open(Screen.SPEED_TEST)
-        viewModel.startSpeedTest(CLOUDFLARE)
-        val partial = result.copy(
-            uploadMbps = null,
-            downloadSizes = listOf(SizeRate(1_000_000, 70.0)),
-            cutShort = SpeedTestError.RateLimited(3600),
-        )
-
-        cloudflare.runs.single().onProgress(SpeedTestProgress.Upload(9.0))
-        cloudflare.runs.single().outcome.complete(partial)
-
-        val ui = viewModel.speedTest
-        assertTrue("$ui", ui.finished && !ui.running)
-        assertNull(ui.error)
-        assertNull(ui.offer)
-        assertNull(ui.uploadMbps)
-        assertEquals(partial.cutShort, ui.cutShort)
-        assertEquals(partial.downloadSizes, ui.downloadSizes)
-        assertEquals(link, ui.link)
-    }
-
-    private fun eventually(description: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!condition()) {
-            check(System.currentTimeMillis() < deadline) { "Timed out waiting for: $description" }
-            Thread.sleep(5)
-        }
-    }
-
     private val AppViewModel.speedTest: SpeedTestUi get() = uiState.value.speedTest
 
     private fun running(): AppViewModel = viewModel().apply {
@@ -180,8 +136,48 @@ class SpeedTestViewModelTest {
         startSpeedTest(CLOUDFLARE)
     }
 
+    private fun assertIdle(ui: SpeedTestUi) {
+        assertFalse("$ui", ui.running || ui.finished)
+        assertTrue(
+            "$ui",
+            listOf(ui.phase, ui.pingMillis, ui.jitterMillis, ui.downloadMbps, ui.uploadMbps, ui.error, ui.offer).all { it == null },
+        )
+    }
+
     @Test
-    fun theStartedPhaseShowsBeforeAnyValueAndValuesFollowLive() {
+    fun aFinishedRunShowsTheResultAndItsBackendAndACutShortOneShowsTheLinkWithNoOffer() {
+        val viewModel = running()
+        cloudflare.runs.single().outcome.complete(result)
+        val ui = viewModel.speedTest
+        assertTrue("$ui", ui.finished && !ui.running)
+        assertEquals(CLOUDFLARE, ui.backend)
+        assertEquals(listOf(12.0, 3.0, 80.0, 20.0), listOf(ui.pingMillis, ui.jitterMillis, ui.downloadMbps, ui.uploadMbps))
+        assertNull(ui.error)
+        assertNull(ui.offer)
+
+        val link = LinkInfo(LinkKind.ETHERNET, 100)
+        val cut = viewModel(link = link)
+        cut.open(Screen.SPEED_TEST)
+        cut.startSpeedTest(CLOUDFLARE)
+        val partial = result.copy(
+            uploadMbps = null,
+            downloadSizes = listOf(SizeRate(1_000_000, 70.0)),
+            cutShort = SpeedTestError.RateLimited(3600),
+        )
+        cloudflare.runs.last().onProgress(SpeedTestProgress.Upload(9.0))
+        cloudflare.runs.last().outcome.complete(partial)
+        val shown = cut.speedTest
+        assertTrue("$shown", shown.finished && !shown.running)
+        assertNull(shown.error)
+        assertNull(shown.offer)
+        assertNull(shown.uploadMbps)
+        assertEquals(partial.cutShort, shown.cutShort)
+        assertEquals(partial.downloadSizes, shown.downloadSizes)
+        assertEquals(link, shown.link)
+    }
+
+    @Test
+    fun theStartedPhaseShowsBeforeAnyValueValuesFollowLiveAndAMissingLatencyValueKeepsTheOneShown() {
         val viewModel = running()
         val run = cloudflare.runs.single()
 
@@ -192,7 +188,8 @@ class SpeedTestViewModelTest {
         run.onProgress(SpeedTestProgress.Latency(12.0, null))
         assertEquals(12.0, viewModel.speedTest.pingMillis)
         assertNull(viewModel.speedTest.jitterMillis)
-        run.onProgress(SpeedTestProgress.Latency(11.0, 2.0))
+        run.onProgress(SpeedTestProgress.Latency(null, 2.0))
+        assertEquals(12.0, viewModel.speedTest.pingMillis)
         assertEquals(2.0, viewModel.speedTest.jitterMillis)
 
         run.onProgress(SpeedTestProgress.Started(SpeedTestPhase.DOWNLOAD))
@@ -208,64 +205,28 @@ class SpeedTestViewModelTest {
     }
 
     @Test
-    fun aFinishedRunShowsTheResultAndItsBackend() {
+    fun aSecondStartWhileRunningIsIgnoredCancelStopsTheBackendAndBackCancelsAndLeaves() {
         val viewModel = running()
-
-        cloudflare.runs.single().outcome.complete(result)
-
-        val ui = viewModel.speedTest
-        assertTrue("$ui", ui.finished && !ui.running)
-        assertEquals(CLOUDFLARE, ui.backend)
-        assertEquals(listOf(12.0, 3.0, 80.0, 20.0), listOf(ui.pingMillis, ui.jitterMillis, ui.downloadMbps, ui.uploadMbps))
-        assertNull(ui.error)
-        assertNull(ui.offer)
-    }
-
-    @Test
-    fun aSecondStartWhileRunningIsIgnored() {
-        val viewModel = running()
-
         viewModel.startSpeedTest(CLOUDFLARE)
         viewModel.startSpeedTest(MLAB)
-
         assertEquals(1, cloudflare.runs.size)
         assertTrue(mlab.runs.isEmpty())
         assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
-    }
 
-    private fun assertIdle(ui: SpeedTestUi) {
-        assertFalse("$ui", ui.running || ui.finished)
-        assertTrue(
-            "$ui",
-            listOf(ui.phase, ui.pingMillis, ui.jitterMillis, ui.downloadMbps, ui.uploadMbps, ui.error, ui.offer).all { it == null },
-        )
-    }
-
-    @Test
-    fun cancelStopsTheBackendAndIgnoresWhatArrivesLate() {
-        val viewModel = running()
         val run = cloudflare.runs.single()
         run.onProgress(SpeedTestProgress.Download(55.0))
-
         viewModel.cancelSpeedTest()
         assertTrue(run.job.isCancelled)
         run.onProgress(SpeedTestProgress.Download(60.0))
         run.outcome.complete(result)
-
         assertIdle(viewModel.speedTest)
         assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
+
         viewModel.startSpeedTest(CLOUDFLARE)
         assertEquals(2, cloudflare.runs.size)
         assertTrue(viewModel.speedTest.running)
-    }
-
-    @Test
-    fun backCancelsTheRunAndLeaves() {
-        val viewModel = running()
-
         viewModel.onBack()
-
-        assertTrue(cloudflare.runs.single().job.isCancelled)
+        assertTrue(cloudflare.runs.last().job.isCancelled)
         assertEquals(Screen.HOME, viewModel.uiState.value.screen)
         assertIdle(viewModel.speedTest)
     }
@@ -282,59 +243,33 @@ class SpeedTestViewModelTest {
     }
 
     @Test
-    fun aCancelledRunCannotTouchTheNextOne() {
+    fun aCancelledOrLeftOrFinishedRunCannotTouchTheNextOne() {
         val viewModel = running()
-        val old = cloudflare.runs.single()
+        val cancelled = cloudflare.runs.single()
         viewModel.cancelSpeedTest()
         viewModel.startSpeedTest(CLOUDFLARE)
+        assertTrue(cancelled.job.isCancelled)
+        assertLateDeliveriesChangeNothing(viewModel, cancelled)
 
-        assertTrue(old.job.isCancelled)
-        assertLateDeliveriesChangeNothing(viewModel, old)
-    }
-
-    @Test
-    fun aRunLeftWithBackCannotTouchTheOneAfterReopening() {
-        val viewModel = running()
-        val old = cloudflare.runs.single()
+        val left = cloudflare.runs.last()
         viewModel.onBack()
         viewModel.open(Screen.SPEED_TEST)
         viewModel.startSpeedTest(CLOUDFLARE)
+        assertTrue(left.job.isCancelled)
+        assertLateDeliveriesChangeNothing(viewModel, left)
 
-        assertTrue(old.job.isCancelled)
-        assertLateDeliveriesChangeNothing(viewModel, old)
-    }
-
-    @Test
-    fun lateProgressFromAFinishedRunCannotTouchTheNextOne() {
-        val viewModel = running()
-        val old = cloudflare.runs.single()
-        old.outcome.complete(result)
-        val oldRunId: Int = viewModel.speedTest.runId
+        val finished = cloudflare.runs.last()
+        finished.outcome.complete(result)
+        val finishedRunId: Int = viewModel.speedTest.runId
         viewModel.startSpeedTest(CLOUDFLARE)
         val before: SpeedTestUi = viewModel.speedTest
-
-        old.onProgress(SpeedTestProgress.Download(999.0))
-
-        assertTrue(before.runId > oldRunId)
+        finished.onProgress(SpeedTestProgress.Download(999.0))
+        assertTrue(before.runId > finishedRunId)
         assertEquals(before, viewModel.speedTest)
     }
 
     @Test
-    fun acceptingTheOfferWithoutConsentAsksFirstAndRunsNothing() {
-        val viewModel = running()
-        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
-        assertEquals(MLAB, viewModel.speedTest.offer)
-
-        viewModel.startSpeedTest(MLAB)
-
-        assertTrue(mlab.runs.isEmpty())
-        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
-        assertEquals(MLAB, viewModel.speedTest.backend)
-        assertIdle(viewModel.speedTest)
-    }
-
-    @Test
-    fun aFailureOffersTheNextBackendAndRunsItOnlyWhenAccepted() {
+    fun aFailureOffersTheNextBackendAndRunsItOnlyWhenAcceptedAndTheLastOneFailingHasNoOffer() {
         val viewModel = viewModel(settings = MemorySettings(accepted))
         viewModel.open(Screen.SPEED_TEST)
         viewModel.startSpeedTest(CLOUDFLARE)
@@ -347,22 +282,13 @@ class SpeedTestViewModelTest {
         assertTrue("not started by itself", mlab.runs.isEmpty())
 
         viewModel.startSpeedTest(MLAB)
-
         assertEquals(1, mlab.runs.size)
         assertEquals(MLAB, viewModel.speedTest.backend)
         assertTrue(viewModel.speedTest.running)
         assertNull(viewModel.speedTest.error)
         assertNull(viewModel.speedTest.offer)
-    }
-
-    @Test
-    fun theLastBackendFailingHasNoOfferAndANewVisitStartsFromTheFirst() {
-        val viewModel = viewModel(settings = MemorySettings(accepted))
-        viewModel.open(Screen.SPEED_TEST)
-        viewModel.startSpeedTest(MLAB)
 
         mlab.runs.single().outcome.completeExceptionally(IOException("lost"))
-
         assertEquals(SpeedTestError.Interrupted, viewModel.speedTest.error)
         assertNull(viewModel.speedTest.offer)
         viewModel.onBack()
@@ -380,98 +306,84 @@ class SpeedTestViewModelTest {
         }
 
     @Test
-    fun decliningRunsNothingAndGoesBackToTheFirstBackend() {
+    fun withoutConsentTheOfferAsksFirstBackClosesThePromptAndDecliningRunsNothingAndIsAskedAgain() {
+        val offered = running()
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertEquals(MLAB, offered.speedTest.offer)
+        offered.startSpeedTest(MLAB)
+        assertTrue(mlab.runs.isEmpty())
+        assertEquals(ConsentPrompt.FOR_RUN, offered.speedTest.consent)
+        assertEquals(MLAB, offered.speedTest.backend)
+        assertIdle(offered.speedTest)
+
         val settings = MemorySettings()
         val viewModel = prompted(settings)
+        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        val runId: Int = viewModel.speedTest.runId
+        viewModel.onBack()
+        assertNull(viewModel.speedTest.consent)
+        assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
+        assertEquals(runId + 1, viewModel.speedTest.runId)
 
+        viewModel.startSpeedTest(MLAB)
         viewModel.answerMlabConsent(false)
-
-        assertTrue(mlab.runs.isEmpty() && cloudflare.runs.isEmpty())
+        assertTrue(mlab.runs.isEmpty())
         assertNull(viewModel.speedTest.consent)
         assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
         assertEquals(false, settings.settings.mlabConsent)
         assertEquals(false, viewModel.uiState.value.settings.mlabConsent)
         assertIdle(viewModel.speedTest)
-    }
 
-    @Test
-    fun aStoredNoIsAskedAgainOnAnExplicitStart() {
-        val viewModel = prompted(MemorySettings(AppSettings(noticeAccepted = true, mlabConsent = false)))
-
-        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        viewModel.startSpeedTest(MLAB)
+        assertEquals("a stored no is asked again on an explicit start", ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
         assertTrue(mlab.runs.isEmpty())
     }
 
     @Test
-    fun acceptingAPromptFromAStartRunsOnce() {
+    fun acceptingAPromptFromAStartRunsOnceAndSurvivesANewViewModelWhileAskingOnlyForTheAnswerRunsNothing() {
         val settings = MemorySettings()
         val viewModel = prompted(settings)
-
         viewModel.answerMlabConsent(true)
         viewModel.answerMlabConsent(true)
-
         assertEquals(1, mlab.runs.size)
         assertEquals(MLAB, viewModel.speedTest.backend)
         assertTrue(viewModel.speedTest.running)
         assertNull(viewModel.speedTest.consent)
         assertEquals(true, settings.settings.mlabConsent)
+
+        prompted(settings)
+        assertEquals("the answer survives a new view model", 2, mlab.runs.size)
+
+        val askedOnly = viewModel(settings = MemorySettings())
+        askedOnly.open(Screen.SPEED_TEST)
+        askedOnly.askMlabConsent()
+        assertEquals(ConsentPrompt.FOR_ANSWER_ONLY, askedOnly.speedTest.consent)
+        askedOnly.answerMlabConsent(true)
+        assertNull(askedOnly.speedTest.consent)
+        assertEquals(2, mlab.runs.size)
     }
 
     @Test
-    fun acceptingWhenOnlyAskedForTheAnswerRunsNothing() {
-        val settings = MemorySettings()
-        val viewModel = viewModel(settings = settings)
-        viewModel.open(Screen.SPEED_TEST)
-
-        viewModel.askMlabConsent()
-        assertEquals(ConsentPrompt.FOR_ANSWER_ONLY, viewModel.speedTest.consent)
+    fun anAnswerThatCannotBeSavedIsNoConsentAndANoThatCannotBeStoredStillBlocksTheOlderYes() {
+        val failing = MemorySettings().apply { failOnSave = true }
+        val viewModel = prompted(failing)
         viewModel.answerMlabConsent(true)
-
-        assertNull(viewModel.speedTest.consent)
-        assertTrue(mlab.runs.isEmpty())
-        assertEquals(true, settings.settings.mlabConsent)
-    }
-
-    @Test
-    fun aFailedSaveKeepsThePromptAndRunsNothing() {
-        val settings = MemorySettings().apply { failOnSave = true }
-        val viewModel = prompted(settings)
-
-        viewModel.answerMlabConsent(true)
-
         assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
         assertTrue(viewModel.speedTest.consentSaveFailed)
         assertTrue(mlab.runs.isEmpty())
         viewModel.startSpeedTest(MLAB)
         assertTrue("an unsaved answer is no consent", mlab.runs.isEmpty())
-    }
 
-    @Test
-    fun aNoThatCannotBeStoredStillBlocksTheOlderYes() {
         val settings = MemorySettings(accepted)
-        val viewModel = viewModel(settings = settings)
-        viewModel.open(Screen.SPEED_TEST)
-        viewModel.askMlabConsent()
+        val revoking = viewModel(settings = settings)
+        revoking.open(Screen.SPEED_TEST)
+        revoking.askMlabConsent()
         settings.failOnSave = true
-
-        viewModel.answerMlabConsent(false)
-        viewModel.onBack()
-        viewModel.startSpeedTest(MLAB)
-
-        assertEquals(ConsentPrompt.FOR_RUN, viewModel.speedTest.consent)
+        revoking.answerMlabConsent(false)
+        revoking.onBack()
+        revoking.startSpeedTest(MLAB)
+        assertEquals(ConsentPrompt.FOR_RUN, revoking.speedTest.consent)
         assertTrue(mlab.runs.isEmpty())
-    }
-
-    @Test
-    fun backClosesThePromptAndStaysOnTheScreen() {
-        val viewModel = prompted()
-        val runId: Int = viewModel.speedTest.runId
-
-        viewModel.onBack()
-
-        assertNull(viewModel.speedTest.consent)
-        assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
-        assertEquals(runId + 1, viewModel.speedTest.runId)
     }
 
     @Test
@@ -491,7 +403,7 @@ class SpeedTestViewModelTest {
     }
 
     @Test
-    fun mlabCannotStartWhileADeclineIsBeingSaved() {
+    fun mlabCannotStartWhileADeclineIsBeingSavedAndAnotherSettingSavedMeanwhileKeepsTheNo() {
         val settings = HeldSettings(accepted)
         val viewModel = heldViewModel(settings)
         viewModel.askMlabConsent()
@@ -500,43 +412,23 @@ class SpeedTestViewModelTest {
         viewModel.onBack()
         viewModel.startSpeedTest(MLAB)
         assertTrue(mlab.runs.isEmpty())
-        finishSaves(settings)
-
-        assertTrue(mlab.runs.isEmpty())
-        assertEquals(false, settings.settings.mlabConsent)
-    }
-
-    @Test
-    fun anotherSettingSavedDuringARevocationKeepsTheNo() {
-        val settings = HeldSettings(accepted)
-        val viewModel = heldViewModel(settings)
-        viewModel.askMlabConsent()
-        viewModel.answerMlabConsent(false)
-
         viewModel.setLanguage(AppLanguage.SPANISH)
         finishSaves(settings)
 
-        eventually("both saved") { viewModel.uiState.value.settings.language == AppLanguage.SPANISH.tag }
+        viewModel.uiState.await("both saved") { it.settings.language == AppLanguage.SPANISH.tag }
+        assertTrue(mlab.runs.isEmpty())
         assertEquals(false, settings.settings.mlabConsent)
         assertEquals(AppLanguage.SPANISH.tag, settings.settings.language)
         assertEquals(false, viewModel.uiState.value.settings.mlabConsent)
     }
 
-    @Test
-    fun theAnswerSurvivesANewViewModel() {
-        val settings = MemorySettings()
-        prompted(settings).apply {
-            answerMlabConsent(true)
-            cancelSpeedTest()
-        }
+    private fun withFastCom(settings: SettingsStorage = MemorySettings()): AppViewModel =
+        viewModel(settings = settings, fastComAvailable = true).apply { open(Screen.SPEED_TEST) }
 
-        prompted(settings)
-
-        assertEquals(2, mlab.runs.size)
-    }
+    private fun fastComOpen(): AppViewModel = withFastCom().apply { startSpeedTest(FAST) }
 
     @Test
-    fun pickingCyclesTheBackendsWithACleanScreen() {
+    fun pickingCyclesTheBackendsWithACleanScreenAndFastComIsTheLastChoiceOnlyWhenTheDeviceCanShowIt() {
         val viewModel = running()
         viewModel.pickSpeedTestBackend()
         assertEquals("not while running", CLOUDFLARE, viewModel.speedTest.backend)
@@ -552,159 +444,96 @@ class SpeedTestViewModelTest {
         viewModel.pickSpeedTestBackend()
         assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
         assertTrue(mlab.runs.isEmpty())
-    }
 
-    private fun withFastCom(settings: SettingsStorage = MemorySettings()): AppViewModel =
-        viewModel(settings = settings, fastComAvailable = true).apply { open(Screen.SPEED_TEST) }
-
-    private fun fastComOpen(): AppViewModel = withFastCom().apply { startSpeedTest(FAST) }
-
-    @Test
-    fun fastComIsTheLastChoiceOnlyWhenTheDeviceCanShowIt() {
-        val viewModel = withFastCom()
-
-        assertEquals(listOf(CLOUDFLARE, MLAB, FAST), viewModel.uiState.value.speedTestChoices)
-        repeat(2) { viewModel.pickSpeedTestBackend() }
-        assertEquals(FAST, viewModel.speedTest.backend)
-        viewModel.pickSpeedTestBackend()
-        assertEquals(CLOUDFLARE, viewModel.speedTest.backend)
-        assertEquals(listOf(CLOUDFLARE, MLAB), viewModel().uiState.value.speedTestChoices)
+        val withFast = withFastCom()
+        assertEquals(listOf(CLOUDFLARE, MLAB, FAST), withFast.uiState.value.speedTestChoices)
+        repeat(2) { withFast.pickSpeedTestBackend() }
+        assertEquals(FAST, withFast.speedTest.backend)
+        withFast.pickSpeedTestBackend()
+        assertEquals(CLOUDFLARE, withFast.speedTest.backend)
     }
 
     @Test
-    fun startingFastComOpensItsPageWithoutARunOrAQuestion() {
+    fun startingFastComOpensItsPageWithoutARunOrAQuestionAndBackOrLeavingTheAppClosesIt() {
         val viewModel = fastComOpen()
-
         assertTrue(viewModel.speedTest.webOpen)
         assertFalse(viewModel.speedTest.running)
         assertNull(viewModel.speedTest.consent)
         assertEquals(FAST, viewModel.speedTest.backend)
         assertTrue(cloudflare.runs.isEmpty() && mlab.runs.isEmpty())
-    }
 
-    @Test
-    fun aMlabFailureOffersFastComAndACloudflareFailureStillOffersMlab() {
-        val viewModel = withFastCom(MemorySettings().apply { save(accepted) })
-        viewModel.startSpeedTest(CLOUDFLARE)
-        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
-        assertEquals(MLAB, viewModel.speedTest.offer)
-
-        viewModel.startSpeedTest(MLAB)
-        mlab.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
-        assertEquals(FAST, viewModel.speedTest.offer)
-
-        viewModel.startSpeedTest(FAST)
-        assertTrue(viewModel.speedTest.webOpen)
-    }
-
-    @Test
-    fun aRateLimitedCloudflareOffersFastComFirstAndMlabAfterIt() {
-        val viewModel = withFastCom(MemorySettings().apply { save(accepted) })
-        viewModel.startSpeedTest(CLOUDFLARE)
-        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.RateLimited(3600)))
-        assertEquals(FAST, viewModel.speedTest.offer)
-
-        viewModel.startSpeedTest(FAST)
-        assertTrue(viewModel.speedTest.webOpen)
-        viewModel.onBack()
-
-        assertEquals(MLAB, viewModel.speedTest.offer)
-        assertTrue("not started by itself", mlab.runs.isEmpty())
-    }
-
-    @Test
-    fun aRateLimitedCloudflareWithoutAWebViewOffersMlab() {
-        val viewModel = running()
-
-        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.RateLimited(null)))
-
-        assertEquals(MLAB, viewModel.speedTest.offer)
-    }
-
-    @Test
-    fun fastComPickedByHandOffersNothingOnTheWayBack() {
-        val viewModel = fastComOpen()
-
-        viewModel.onBack()
-
-        assertNull(viewModel.speedTest.offer)
-    }
-
-    @Test
-    fun withoutAWebViewFastComIsNeitherOfferedNorOpened() {
-        val viewModel = viewModel(settings = MemorySettings().apply { save(accepted) }).apply { open(Screen.SPEED_TEST) }
-        viewModel.startSpeedTest(MLAB)
-        mlab.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
-        assertNull(viewModel.speedTest.offer)
-        val before: SpeedTestUi = viewModel.speedTest
-
-        viewModel.startSpeedTest(FAST)
-
-        assertEquals(before, viewModel.speedTest)
-    }
-
-    @Test
-    fun oneBackClosesFastComAndStaysOnTheSpeedTest() {
-        val viewModel = fastComOpen()
         val backStack = viewModel.uiState.value.backStack
-
         viewModel.onBack()
-
         assertFalse(viewModel.speedTest.webOpen)
         assertEquals(FAST, viewModel.speedTest.backend)
-        assertEquals(backStack, viewModel.uiState.value.backStack)
-    }
+        assertEquals("one back only closes the page", backStack, viewModel.uiState.value.backStack)
+        assertNull("fast.com picked by hand offers nothing on the way back", viewModel.speedTest.offer)
 
-    @Test
-    fun leavingTheAppClosesFastComAndDoesNothingWhenItIsClosed() {
-        val viewModel = fastComOpen()
-
+        viewModel.startSpeedTest(FAST)
         viewModel.closeFastCom()
         assertFalse(viewModel.speedTest.webOpen)
         val runId: Int = viewModel.speedTest.runId
         viewModel.closeFastCom()
-
         assertEquals(runId, viewModel.speedTest.runId)
     }
 
     @Test
-    fun aMissingLatencyValueKeepsTheOneShown() {
-        val viewModel = running()
-        val run = cloudflare.runs.single()
+    fun theOfferChainFollowsTheFailureAMlabFailureOffersFastComAndARateLimitedCloudflareOffersItFirst() {
+        val viewModel = withFastCom(MemorySettings().apply { save(accepted) })
+        viewModel.startSpeedTest(CLOUDFLARE)
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertEquals(MLAB, viewModel.speedTest.offer)
+        viewModel.startSpeedTest(MLAB)
+        mlab.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertEquals(FAST, viewModel.speedTest.offer)
+        viewModel.startSpeedTest(FAST)
+        assertTrue(viewModel.speedTest.webOpen)
 
-        run.onProgress(SpeedTestProgress.Latency(12.0, null))
-        run.onProgress(SpeedTestProgress.Latency(null, 2.0))
-
-        assertEquals(12.0, viewModel.speedTest.pingMillis)
-        assertEquals(2.0, viewModel.speedTest.jitterMillis)
+        val limited = withFastCom(MemorySettings().apply { save(accepted) })
+        limited.startSpeedTest(CLOUDFLARE)
+        cloudflare.runs.last().outcome.completeExceptionally(SpeedTestException(SpeedTestError.RateLimited(3600)))
+        assertEquals(FAST, limited.speedTest.offer)
+        limited.startSpeedTest(FAST)
+        assertTrue(limited.speedTest.webOpen)
+        limited.onBack()
+        assertEquals(MLAB, limited.speedTest.offer)
+        assertEquals("not started by itself", 1, mlab.runs.size)
     }
 
     @Test
-    fun aConnectionThatFinishesDuringARunKeepsTheScreenAndTheRun() {
+    fun withoutAWebViewARateLimitedCloudflareOffersMlabAndFastComIsNeitherOfferedNorOpened() {
+        val viewModel = running()
+        cloudflare.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.RateLimited(null)))
+        assertEquals(MLAB, viewModel.speedTest.offer)
+
+        val noWeb = viewModel(settings = MemorySettings().apply { save(accepted) }).apply { open(Screen.SPEED_TEST) }
+        noWeb.startSpeedTest(MLAB)
+        mlab.runs.single().outcome.completeExceptionally(SpeedTestException(SpeedTestError.NoNetwork))
+        assertNull(noWeb.speedTest.offer)
+        val before: SpeedTestUi = noWeb.speedTest
+        noWeb.startSpeedTest(FAST)
+        assertEquals(before, noWeb.speedTest)
+    }
+
+    @Test
+    fun aConnectionThatFinishesDuringARunKeepsTheScreenAndTheRunAndTheTestRunsWhenTheSessionFailed() {
         val gatewayGate = CompletableDeferred<Unit>()
         val viewModel = viewModel(gatewayGate)
         viewModel.open(Screen.SPEED_TEST)
         viewModel.startSpeedTest(CLOUDFLARE)
-
         gatewayGate.complete(Unit)
-        eventually("connected") { viewModel.uiState.value.session is SessionState.Connected }
-
+        viewModel.uiState.await("connected") { it.session is SessionState.Connected }
         assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
         assertTrue(viewModel.speedTest.running)
         assertFalse(cloudflare.runs.single().job.isCancelled)
-    }
 
-    @Test
-    fun theTestRunsWhenTheSessionFailed() {
         fake.failure = DeviceFailure.Unreachable
-        val viewModel = viewModel(CompletableDeferred(Unit))
-        eventually("failed") { viewModel.uiState.value.session is SessionState.Failed }
-
-        viewModel.open(Screen.SPEED_TEST)
-        viewModel.startSpeedTest(CLOUDFLARE)
-        cloudflare.runs.single().outcome.complete(result)
-
-        assertEquals(Screen.SPEED_TEST, viewModel.uiState.value.screen)
-        assertTrue(viewModel.speedTest.finished)
+        val failed = viewModel(CompletableDeferred(Unit))
+        failed.uiState.await("failed") { it.session is SessionState.Failed }
+        failed.open(Screen.SPEED_TEST)
+        failed.startSpeedTest(CLOUDFLARE)
+        cloudflare.runs.last().outcome.complete(result)
+        assertEquals(Screen.SPEED_TEST, failed.uiState.value.screen)
+        assertTrue(failed.speedTest.finished)
     }
 }

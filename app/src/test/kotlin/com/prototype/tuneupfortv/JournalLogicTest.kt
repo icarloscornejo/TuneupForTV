@@ -11,11 +11,9 @@ import com.prototype.tuneupfortv.store.JsonJournalStore
 import com.prototype.tuneupfortv.safety.JournalStoreException
 import com.prototype.tuneupfortv.safety.WatchRecord
 import com.prototype.tuneupfortv.safety.WatchState
-import com.prototype.tuneupfortv.store.JsonStoreException
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -45,24 +43,16 @@ class JournalLogicTest {
         watch?.let { WatchRecord(it, "100", mapOf("p" to listOf(1))) }, uncertain, settleUntil, accepted,
     )
 
-    // region journal on disk
-
     @Test
-    fun entriesSurviveARestart() {
+    fun entriesSurviveARestartACorruptJournalIsAnErrorAndOnlyOpenEntriesBlock() {
         val journal = Journal(JsonJournalStore(folder.root))
         journal.add(entry())
         journal.update("e1") { it.copy(status = EntryStatus.UNDONE) }
         assertEquals(EntryStatus.UNDONE, Journal(JsonJournalStore(folder.root)).entry("e1")?.status)
-    }
 
-    @Test
-    fun aCorruptJournalIsAnErrorNeverAnEmptyOne() {
         File(folder.root, "journal.json").writeText("{ not json")
         assertThrows(JournalStoreException::class.java) { Journal(JsonJournalStore(folder.root)) }
-    }
 
-    @Test
-    fun onlyOpenEntriesBlock() {
         val blocking = listOf(
             entry(status = EntryStatus.PENDING),
             entry(status = EntryStatus.NEEDS_REVIEW),
@@ -81,52 +71,37 @@ class JournalLogicTest {
         free.forEach { assertFalse("$it", it.isBlocking) }
     }
 
-    // endregion
-
-    // region reconciliation
-
     private val now = 5_000_000L
 
     private fun reconcile(entry: JournalEntry, live: PackageState, later: Boolean = false) = Reconciler.reconcile(entry, live, now, later)
 
     @Test
-    fun aPendingEntryWhoseTargetIsReachedIsDoneButNeverTrustedWithoutAWatch() {
-        val result = reconcile(entry(status = EntryStatus.PENDING, watch = WatchState.RUNNING, uncertain = true), state(3))
-        assertEquals(EntryStatus.DONE, result.status)
-        assertEquals(WatchState.INCONCLUSIVE, result.watch?.state)
-        assertFalse(result.uncertainSend)
-    }
+    fun aPendingEntryIsResolvedByWhatTheTvShowsNowAndNeverTrustedWithoutAWatch() {
+        val reached = reconcile(entry(status = EntryStatus.PENDING, watch = WatchState.RUNNING, uncertain = true), state(3))
+        assertEquals(EntryStatus.DONE, reached.status)
+        assertEquals(WatchState.INCONCLUSIVE, reached.watch?.state)
+        assertFalse(reached.uncertainSend)
 
-    @Test
-    fun aPendingEntryThatWasNeverSentFailsAtOnceButASentOneWaitsForTheWindow() {
+        // Never sent fails at once; a sent one waits for the window.
         assertEquals(EntryStatus.FAILED, reconcile(entry(status = EntryStatus.PENDING, uncertain = false), state(0)).status)
         val waiting = entry(status = EntryStatus.PENDING, uncertain = true, settleUntil = now + 1)
         assertEquals(EntryStatus.PENDING, reconcile(waiting, state(0)).status)
         assertEquals(EntryStatus.FAILED, reconcile(waiting.copy(settleUntilMillis = now - 1), state(0)).status)
+
+        val neither = reconcile(entry(status = EntryStatus.PENDING, uncertain = true), state(4))
+        assertEquals(EntryStatus.NEEDS_REVIEW, neither.status)
+        assertEquals(WatchState.INCONCLUSIVE, neither.watch?.state)
+
+        val forceStop = reconcile(entry(kind = ActionKind.FORCE_STOP, target = null, status = EntryStatus.PENDING, uncertain = true), state(0))
+        assertEquals(EntryStatus.UNVERIFIED, forceStop.status)
+        assertEquals(WatchState.INCONCLUSIVE, forceStop.watch?.state)
+        assertTrue(forceStop.isBlocking)
     }
 
     @Test
-    fun aPendingEntryWhoseStateMatchesNeitherNeedsReview() {
-        val result = reconcile(entry(status = EntryStatus.PENDING, uncertain = true), state(4))
-        assertEquals(EntryStatus.NEEDS_REVIEW, result.status)
-        assertEquals(WatchState.INCONCLUSIVE, result.watch?.state)
-    }
-
-    @Test
-    fun aPendingForceStopBecomesUnverifiedWithAnOpenWatch() {
-        val result = reconcile(entry(kind = ActionKind.FORCE_STOP, target = null, status = EntryStatus.PENDING, uncertain = true), state(0))
-        assertEquals(EntryStatus.UNVERIFIED, result.status)
-        assertEquals(WatchState.INCONCLUSIVE, result.watch?.state)
-        assertTrue(result.isBlocking)
-    }
-
-    @Test
-    fun aWatchThatWasRunningWhenTheAppDiedIsInconclusive() {
+    fun aWatchThatWasRunningIsInconclusiveAndALateLandingReopensOnlyWhenAllItsConditionsHold() {
         assertEquals(WatchState.INCONCLUSIVE, reconcile(entry(watch = WatchState.RUNNING), state(3)).watch?.state)
-    }
 
-    @Test
-    fun aLateLandingReopensOnlyWhenAllItsConditionsHold() {
         val closed = entry(status = EntryStatus.ACCEPTED, uncertain = true, settleUntil = now + 1000, accepted = state(0))
         assertEquals(EntryStatus.NEEDS_REVIEW, reconcile(closed, state(3)).status)
         // Each condition on its own keeps it closed:
@@ -136,13 +111,8 @@ class JournalLogicTest {
         assertEquals(EntryStatus.ACCEPTED, reconcile(closed.copy(uncertainSend = false), state(3)).status) // not an uncertain send
         assertEquals(EntryStatus.ACCEPTED, reconcile(closed.copy(settleUntilMillis = now - 1), state(3)).status) // the window is over
         assertFalse(reconcile(closed.copy(settleUntilMillis = now - 1), state(3)).uncertainSend)
-    }
 
-    @Test
-    fun aForceStopIsNeverReopenedByState() {
-        val closed = entry(kind = ActionKind.FORCE_STOP, target = null, status = EntryStatus.ACCEPTED, uncertain = true, settleUntil = now + 1000)
-        assertEquals(EntryStatus.ACCEPTED, reconcile(closed, state(0)).status)
+        val forceStop = entry(kind = ActionKind.FORCE_STOP, target = null, status = EntryStatus.ACCEPTED, uncertain = true, settleUntil = now + 1000)
+        assertEquals(EntryStatus.ACCEPTED, reconcile(forceStop, state(0)).status)
     }
-
-    // endregion
 }
