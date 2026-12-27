@@ -73,6 +73,14 @@ kotlin {
     jvmToolchain(17)
 }
 
+// How many processes run the test classes: half of the cores, at most 6, or -PtestForks=N.
+tasks.withType<Test>().configureEach {
+    maxParallelForks = providers.gradleProperty("testForks").map(String::toInt)
+        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 6))
+    // What ParallelTestsTest checks: the task's own value, capped by Gradle's worker limit. Also an input, so a cached result never hides a change.
+    systemProperty("testForks", minOf(maxParallelForks, gradle.startParameter.maxWorkerCount))
+}
+
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

@@ -14,8 +14,6 @@ import com.prototype.tuneupfortv.speedtest.SpeedTestException
 import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
 import com.prototype.tuneupfortv.speedtest.SpeedTestProgress
 import com.prototype.tuneupfortv.speedtest.SpeedTestResult
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -210,8 +208,8 @@ class Ndt7SpeedTestTest {
 
     @Test
     fun aClosedPortAnUnfinishedLocateBodyAndAnOpeningThatNeverCompletesAreNoNetwork() {
-        val closedPort: Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:$closedPort/v2/nearest/ndt/ndt7")))
+        // Port 1: nothing listens there and no other test process can be given it.
+        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:1/v2/nearest/ndt/ndt7")))
 
         // Bytes keep coming, so no read ever times out: only the caller's bound ends it.
         val dripping = serveWith(locate = {

@@ -7,8 +7,6 @@ import com.prototype.tuneupfortv.speedtest.SpeedTestException
 import com.prototype.tuneupfortv.speedtest.SpeedTestPhase
 import com.prototype.tuneupfortv.speedtest.SpeedTestProgress
 import com.prototype.tuneupfortv.speedtest.SpeedTestResult
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -354,8 +352,8 @@ class CloudflareSpeedTestTest {
 
     @Test
     fun noConnectionAtAllIsNoNetwork() {
-        val closedPort: Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
-        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:$closedPort")))
+        // Port 1: nothing listens there and no other test process can be given it.
+        assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("http://127.0.0.1:1")))
 
         val plain = serve { answerNormally() }
         assertEquals(SpeedTestError.NoNetwork, errorOf(quickConfig("https://127.0.0.1:${plain.port}")))
